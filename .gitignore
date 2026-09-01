@@ -4,3 +4,4 @@ node_modules
 .vscode-test/
 .vsix-check/
 *.vsix
+.playwright-cli/
