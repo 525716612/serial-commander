@@ -1,6 +1,14 @@
 # Serial Commander
 
+<div align="center">
+
+[**中文**](#中文版) ｜ [**English**](#english)
+
+</div>
+
 VS Code 串口调试工具：支持串口收发、自定义命令模板（包头 / 载荷 / 长度字段 / 包尾校验和）、多种校验算法、配置导入导出。
+
+## 中文版
 
 ## 功能特性
 
@@ -109,7 +117,7 @@ npm run compile    # 类型检查 + lint + 打包
 
 ## English
 
-# Serial Commander
+## Serial Commander
 
 A serial port debugging tool for VS Code: serial I/O, custom command templates (header / payload / length field / trailing checksum), multiple checksum algorithms, and config import/export.
 
