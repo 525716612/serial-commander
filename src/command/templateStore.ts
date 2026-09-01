@@ -2,11 +2,17 @@
 
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import type { ChecksumConfig, CommandTemplate, ExportConfigFile } from './types.js';
+import type { ChecksumConfig, CommandTemplate, ExportConfigFile, QuickCommand } from './types.js';
 import { validateTemplate } from './commandBuilder.js';
 
 function newId(): string {
 	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 导入结果：templates 数量 + 快捷命令（文件里没有则为 null） */
+export interface ImportResult {
+	templatesImported: number;
+	quickCommands: QuickCommand[] | null;
 }
 
 export class TemplateStore {
@@ -38,12 +44,13 @@ export class TemplateStore {
 		void this.context.globalState.update(TemplateStore.key, list);
 	}
 
-	async exportToFile(): Promise<boolean> {
+	async exportToFile(quickCommands?: QuickCommand[]): Promise<boolean> {
 		const templates = this.getAll();
 		const content: ExportConfigFile = {
 			version: 1,
 			exportedAt: new Date().toISOString(),
 			templates,
+			...(quickCommands !== undefined ? { quickCommands } : {}),
 		};
 		const uri = await vscode.window.showSaveDialog({
 			defaultUri: vscode.Uri.joinPath(vscode.workspace.workspaceFolders?.[0]?.uri ?? this.context.extensionUri, 'serial-commands.json'),
@@ -55,13 +62,13 @@ export class TemplateStore {
 		return true;
 	}
 
-	async importFromFile(): Promise<number> {
+	async importFromFile(): Promise<ImportResult> {
 		const uri = await vscode.window.showOpenDialog({
 			canSelectMany: false,
 			filters: { 'JSON 配置': ['json'] },
 			openLabel: '导入配置',
 		});
-		if (!uri || uri.length === 0) {return 0;}
+		if (!uri || uri.length === 0) {return { templatesImported: 0, quickCommands: null };}
 
 		const raw = await vscode.workspace.fs.readFile(uri[0]);
 		let parsed: unknown;
@@ -72,8 +79,11 @@ export class TemplateStore {
 		}
 
 		let incoming: CommandTemplate[];
+		let quickCommands: QuickCommand[] | null = null;
 		if (parsed && typeof parsed === 'object' && Array.isArray((parsed as ExportConfigFile).templates)) {
 			incoming = (parsed as ExportConfigFile).templates;
+			const qc = (parsed as ExportConfigFile).quickCommands;
+			if (Array.isArray(qc)) {quickCommands = qc;}
 		} else if (Array.isArray(parsed)) {
 			incoming = parsed as CommandTemplate[];
 		} else {
@@ -102,14 +112,14 @@ export class TemplateStore {
 				continue;
 			}
 			const tpl = { ...normalized, id: normalized.id || newId() };
-			const idx = list.findIndex((x) => x.id === tpl.id);
+			const 		idx = list.findIndex((x) => x.id === tpl.id);
 			if (idx >= 0) {list[idx] = tpl;}
 			else {list.push(tpl);}
 			imported++;
-		}
-		void this.context.globalState.update(TemplateStore.key, list);
-		return imported;
-	}
+			}
+			void this.context.globalState.update(TemplateStore.key, list);
+			return { templatesImported: imported, quickCommands };
+			}
 }
 
 /** 工具：将 Buffer 写入文件（兼容导出场景） */

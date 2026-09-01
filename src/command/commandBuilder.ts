@@ -88,6 +88,12 @@ function tokenize(template: string, params: CommandParam[], payloadField: string
 			}
 			tokens.push({ type: 'len', width, littleEndian: !!lenMatch[1], nibble, fixed, scope });
 		} else if (inner.startsWith('len')) {
+			// 用户把帮助文本里的语法变量 N 当字面量输入（如 {len:N}、{lenle:N}、{len:1:hiN}）
+			if (/^len(le)?\s*:\s*N\b|^len(le)?\s*:\s*[124]\s*:\s*(hi|lo)N/i.test(inner)) {
+				throw new CommandBuildError(
+					`${payloadField}: "{${inner}}" 中的 N 是语法变量，请替换为实际数字（如 {len:2}、{lenle:1}、{len:1:hi3}）`
+				);
+			}
 			throw new CommandBuildError(
 				`${payloadField}: 无效的长度占位符 "{${inner}}"，应为 {len:N}、{lenle:N}（N=1/2/4）、{len:1:hiN}/{len:1:loN}（N=1~7，缺省 4）、{len:N:cs}（含校验和）、{len:N:frame}（整包总长）或定值 {len:N=V}`
 			);
@@ -302,11 +308,15 @@ function buildPayload(tokens: Token[], params: CommandParam[], paramValues: Reco
 						placeholder = writeBits(placeholder, token.fixedValue, token.fixedHalf);
 					}
 					if (fixed !== null) {
-						// 定值位域：取定值落在该位域上的位写入（与整字节定值语义一致），保留其他位
-						if (fixed > 0xff) {throw new CommandBuildError(`定值长度 ${fixed} 超出字节可表示范围`);}
-						const shift = token.nibble.side === 'hi' ? 8 - token.nibble.bits : 0;
-						const nib = (fixed >> shift) & nibMax(token.nibble);
-						placeholder = writeBits(placeholder, nib, token.nibble);
+						// 定值位域：fixed 直接作为该位域上的定值写入（{len:1:hi3=7} → 高 3 位 = 7），
+						// fixed 同时仍作为整包定值总长参与自动补 0
+						const max = nibMax(token.nibble);
+						if (fixed > max) {
+							throw new CommandBuildError(
+								`定值位域 "{len:1:${token.nibble.side}${token.nibble.bits}=${fixed}}" 超出 ${token.nibble.bits} 位可表示范围（0~${max}）`
+							);
+						}
+						placeholder = writeBits(placeholder, fixed, token.nibble);
 					}
 					chunks.push(new Uint8Array([placeholder]));
 					lenFields.push({ offset, width: 1, littleEndian: false, nibble: token.nibble, fixed, scope: token.scope });

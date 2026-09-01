@@ -28,13 +28,12 @@
 		searchWholeWord: false, // 全字匹配（词边界）
 		baudRates: [],
 		logs: [],
-		logMode: 'ascii', // hex | ascii
 		logFilter: 'rx', // all | tx | rx
 		autoScroll: true,
 		autoScrollTouched: false, // 用户是否手动操作过自动滚动复选框
 		editing: null, // { template, isNew }
 		garbageDetect: { enabled: false, threshold: 60 },
-		logOptions: { showTimestamp: true },
+		logOptions: { showTimestamp: true, txMode: 'ascii', rxMode: 'ascii' }, // txMode/rxMode: hex | ascii（TX/RX 各自独立）
 		quickCommands: [], // { id, name, templateId, payload }
 	};
 
@@ -65,32 +64,262 @@
 	};
 	const post = (msg) => vscode.postMessage(msg);
 
+	// ---------------- 自定义下拉组件（替代原生 select，展开/收起带淡入+滑动动画） ----------------
+	// 原生 select 的选项列表由系统渲染，无法用 CSS/JS 控制展开动画，故自绘实现。
+	let openCustomSelect = null; // 当前展开的下拉（保证同时只开一个）
+
+	class CustomSelect {
+		constructor({ id = '', className = '', options = [], value = '', onChange = null } = {}) {
+			this.id = id;
+			this.onchange = onChange;
+			this._options = [];
+			this._value = '';
+			this._open = false;
+			this._highlight = -1;
+
+			this.el = el('div', 'cs-select' + (className ? ' ' + className : ''));
+			this.el.id = id;
+
+			this.trigger = el('button', 'cs-trigger');
+			this.trigger.type = 'button';
+			this.labelEl = el('span', 'cs-label', '');
+			this.arrow = el('span', 'cs-arrow', '▾');
+			this.trigger.appendChild(this.labelEl);
+			this.trigger.appendChild(this.arrow);
+			this.list = el('div', 'cs-list');
+			this.list.setAttribute('role', 'listbox');
+			this.el.appendChild(this.trigger);
+			this.el.appendChild(this.list);
+
+			this.trigger.addEventListener('click', (e) => {
+				e.stopPropagation();
+				if (this._open) {this.close();} else {this.open();}
+			});
+			// 保持焦点在 trigger 上，避免 mousedown 触发 blur 导致 focusout 提前收起
+			this.list.addEventListener('mousedown', (e) => e.preventDefault());
+			this.list.addEventListener('click', (e) => {
+				const item = e.target.closest('.cs-item');
+				if (!item) {return;}
+				this.setValue(item.dataset.value, true);
+				this.close();
+			});
+			this.trigger.addEventListener('keydown', (e) => {
+				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+					e.preventDefault();
+					if (!this._open) {this.open();}
+					this.move(e.key === 'ArrowDown' ? 1 : -1);
+				} else if (e.key === 'Enter' || e.key === ' ') {
+					if (this._open) {e.preventDefault(); this.choose();}
+				} else if (e.key === 'Escape') {
+					// 下拉展开时 Esc 只收起下拉（阻止冒泡，避免误关弹窗/搜索栏）
+					if (this._open) {e.stopPropagation(); this.close();}
+				}
+			});
+			// 焦点移出组件整体时收起
+			this.el.addEventListener('focusout', (e) => {
+				if (!this.el.contains(e.relatedTarget)) {this.close();}
+			});
+
+			this.setOptions(options);
+			if (value) {this.value = value;}
+		}
+
+		get options() { return this._options; }
+		get value() { return this._value; }
+		set value(v) {
+			this._value = String(v);
+			const opt = this._options.find((o) => o.value === this._value);
+			this.labelEl.textContent = opt ? opt.label : this._value;
+			this.labelEl.title = opt ? opt.label : '';
+			this._highlight = this._options.findIndex((o) => o.value === this._value);
+			this.list.querySelectorAll('.cs-item').forEach((it) => {
+				it.classList.toggle('active', it.dataset.value === this._value);
+			});
+		}
+
+		// 整体替换选项：options: [{value,label}, ...]
+		setOptions(options) {
+			this._options = (options || []).map((o) => ({ value: String(o.value), label: String(o.label) }));
+			this.list.innerHTML = '';
+			for (const o of this._options) {
+				const item = el('div', 'cs-item', o.label);
+				item.dataset.value = o.value;
+				item.setAttribute('role', 'option');
+				this.list.appendChild(item);
+			}
+			if (!this._options.some((o) => o.value === this._value)) {
+				this._value = this._options[0]?.value ?? '';
+			}
+			this.value = this._value;
+		}
+
+		// 编程式选中并可选触发 onchange
+		setValue(v, fireChange = false) {
+			this.value = v;
+			if (fireChange && this.onchange) {this.onchange(v);}
+		}
+
+		open() {
+			if (openCustomSelect && openCustomSelect !== this) {openCustomSelect.close();}
+			this._open = true;
+			openCustomSelect = this;
+			// 先定位（此时列表仍为隐藏态，测量不受动画影响），再加 .open 触发过渡动画
+			this.positionList();
+			this.el.classList.add('open');
+			this.trigger.setAttribute('aria-expanded', 'true');
+			this.updateHighlight();
+			// 选项文本溢出（省略号截断）时标记 data-tip，鼠标悬浮显示完整内容
+			this.checkOverflow();
+		}
+
+		close() {
+			if (!this._open) {return;}
+			this._open = false;
+			if (openCustomSelect === this) {openCustomSelect = null;}
+			this.el.classList.remove('open');
+			this.trigger.setAttribute('aria-expanded', 'false');
+		}
+
+		// fixed 定位到视口内：跟随 trigger 位置，右侧/底部空间不足时贴边或向上展开
+		positionList() {
+			const list = this.list;
+			const prev = { visibility: list.style.visibility, opacity: list.style.opacity, transform: list.style.transform };
+			// 临时强制可见以测量实际尺寸（visibility 隐藏，不产生过渡）
+			list.style.visibility = 'hidden';
+			list.style.opacity = '1';
+			list.style.transform = 'none';
+			const tr = this.trigger.getBoundingClientRect();
+			const lr = list.getBoundingClientRect();
+			const listW = Math.max(tr.width, Math.min(lr.width, 340));
+			list.style.width = listW + 'px';
+			const listH = lr.height;
+			// 恢复默认（隐藏）状态，随后由 .open 类触发过渡动画
+			list.style.visibility = prev.visibility;
+			list.style.opacity = prev.opacity;
+			list.style.transform = prev.transform;
+			const pad = 8;
+			let left = tr.left;
+			if (left + listW > window.innerWidth - pad) {left = Math.max(pad, window.innerWidth - listW - pad);}
+			let top = tr.bottom + 4;
+			let up = false;
+			if (top + listH > window.innerHeight - pad) {
+				top = Math.max(pad, tr.top - listH - 4);
+				up = true;
+			}
+			list.style.left = left + 'px';
+			list.style.top = top + 'px';
+			list.classList.toggle('up', up);
+		}
+
+		move(dir) {
+			if (this._options.length === 0) {return;}
+			this._highlight = (this._highlight + dir + this._options.length) % this._options.length;
+			this.updateHighlight();
+		}
+
+		updateHighlight() {
+			const items = this.list.querySelectorAll('.cs-item');
+			items.forEach((it, i) => it.classList.toggle('highlight', i === this._highlight));
+			const active = items[this._highlight];
+			if (active && this._open) {
+				// 只滚动列表内部（不用 scrollIntoView：它会滚动祖先容器，
+				// 触发 document 捕获期 scroll 监听导致下拉被误关）
+				const lr = this.list.getBoundingClientRect();
+				const ir = active.getBoundingClientRect();
+				if (ir.top < lr.top) {this.list.scrollTop -= lr.top - ir.top;}
+				else if (ir.bottom > lr.bottom) {this.list.scrollTop += ir.bottom - lr.bottom;}
+			}
+		}
+
+		choose() {
+			const opt = this._options[this._highlight];
+			if (opt) {this.setValue(opt.value, true);}
+			this.close();
+		}
+
+		// 检测选项文本是否被省略号截断：截断的加 data-tip（完整内容），由全局悬停提示显示
+		checkOverflow() {
+			this.list.querySelectorAll('.cs-item').forEach((it) => {
+				if (it.scrollWidth > it.clientWidth + 1) {
+					it.dataset.tip = it.textContent;
+				} else {
+					delete it.dataset.tip;
+				}
+			});
+		}
+	}
+
+	// 便捷工厂：options 支持 [{value,label}] 或 [[v,label]] 两种写法
+	function makeSelect(id, className, options, value, onChange) {
+		const opts = (options || []).map((o) =>
+			Array.isArray(o) ? { value: String(o[0]), label: String(o[1]) } : { value: String(o.value), label: String(o.label) });
+		const sel = new CustomSelect({ id, className, options: opts, value, onChange });
+		if (id) {selectRegistry[id] = sel;}
+		return sel;
+	}
+
+	// id -> CustomSelect 实例注册表：getElementById 只能拿到根 div（DOM 元素），
+	// 组件方法/属性（setOptions/value）必须通过实例访问
+	const selectRegistry = {};
+	function getSelect(id) {
+		const inst = selectRegistry[id];
+		if (inst && inst.el && inst.el.isConnected) {return inst;}
+		return null;
+	}
+
+	// 点击组件外部任意处：收起当前展开的下拉
+	document.addEventListener('click', (e) => {
+		if (openCustomSelect && !openCustomSelect.el.contains(e.target)) {openCustomSelect.close();}
+	});
+	// 窗口尺寸变化时重算展开位置
+	window.addEventListener('resize', () => {
+		if (openCustomSelect) {openCustomSelect.positionList();}
+	});
+	// 页面/日志滚动时收起展开的下拉（fixed 列表脱离文档流，需避免错位）
+	document.addEventListener('scroll', (e) => {
+		if (openCustomSelect && !openCustomSelect.list.contains(e.target)) {openCustomSelect.close();}
+	}, true);
+
 	// ---------------- 自定义悬停提示（替代原生 title，样式可控） ----------------
 	const tipEl = el('div', 'custom-tooltip');
 	document.body.appendChild(tipEl);
 	let tipTimer = null;
 	let tipTarget = null;
-	let tipX = 0;
-	let tipY = 0;
+	let hideTimer = null;
 
+	// 固定位置：相对触发元素下方居中显示（下方空间不足时转到上方），不跟随鼠标，
+	// 避免内容在鼠标附近被遮挡/显示不全
 	function placeTip() {
 		const r = tipEl.getBoundingClientRect();
-		let x = tipX + 12;
-		let y = tipY + 14;
-		// 超出视口（面板区域）右/下边缘时翻转
-		if (x + r.width > window.innerWidth - 4) {x = tipX - r.width - 12;}
-		if (y + r.height > window.innerHeight - 4) {y = tipY - r.height - 10;}
+		const t = tipTarget.getBoundingClientRect();
+		const pad = 8;
+		let x = t.left + t.width / 2 - r.width / 2;
+		x = Math.max(pad, Math.min(x, window.innerWidth - r.width - pad));
+		let y = t.bottom + 8;
+		if (y + r.height > window.innerHeight - pad) {y = t.top - r.height - 8;}
+		if (y < pad) {y = Math.max(pad, window.innerHeight - r.height - pad);}
 		tipEl.style.left = `${x}px`;
 		tipEl.style.top = `${y}px`;
 	}
 	function hideTip() {
 		clearTimeout(tipTimer);
+		clearTimeout(hideTimer);
 		tipTarget = null;
 		tipEl.style.display = 'none';
+	}
+	// 移出触发元素后延迟隐藏，给用户留出阅读时间（重新进入会取消）
+	function scheduleHide() {
+		clearTimeout(tipTimer);
+		clearTimeout(hideTimer);
+		hideTimer = setTimeout(() => {
+			if (tipEl.style.display === 'block') {hideTip();}
+		}, 600);
 	}
 	document.addEventListener('mouseover', (e) => {
 		const target = e.target.closest ? e.target.closest('[data-tip]') : null;
 		if (!target) {return;}
+		// 在悬浮窗本身（pointer-events:none 不拦截事件）下方重新进入触发元素：取消延迟隐藏
+		clearTimeout(hideTimer);
 		tipTarget = target;
 		clearTimeout(tipTimer);
 		tipTimer = setTimeout(() => {
@@ -100,15 +329,14 @@
 			placeTip();
 		}, 300);
 	});
-	document.addEventListener('mousemove', (e) => {
-		tipX = e.clientX;
-		tipY = e.clientY;
-		if (tipEl.style.display === 'block') {placeTip();}
-	});
 	document.addEventListener('mouseout', (e) => {
 		const rel = e.relatedTarget;
 		if (rel && rel.closest && rel.closest('[data-tip]')) {return;}
-		hideTip();
+		if (tipEl.style.display === 'block') {
+			scheduleHide();
+		} else {
+			hideTip();
+		}
 	});
 
 	// ---------------- 渲染 ----------------
@@ -125,21 +353,160 @@
 		if (state.editing) {renderEditor();}
 	}
 
+	// 首次数据到达后再全量渲染一次；此后各消息只做局部更新，绝不重建界面（避免日志区被重建/清空/闪烁）
+	let fullRendered = false;
+	function ensureRendered() {
+		if (fullRendered) {return;}
+		fullRendered = true;
+		render();
+	}
+
+	// 连接状态：只更新顶栏状态点/文字与连接按钮，不重建界面
+	function updateTopStatus() {
+		const pathEl = document.getElementById('statusPath');
+		if (pathEl) {pathEl.textContent = t(`已连接串口：${state.connectedPath}`, `Connected: ${state.connectedPath}`);}
+		const dot = document.getElementById('statusDot');
+		if (dot) {dot.className = `status-dot ${state.connected ? 'connected' : ''}`;}
+		const txt = document.getElementById('statusText');
+		if (txt) {txt.textContent = state.connected ? t('已连接', 'Connected') : t('未连接', 'Disconnected');}
+		const btn = document.getElementById('connectBtn');
+		if (btn) {
+			btn.textContent = state.connected ? t('断开', 'Disconnect') : t('连接', 'Connect');
+			btn.className = state.connected ? 'danger' : '';
+		}
+	}
+
+	// 连接参数：只同步各下拉的选中值
+	function updateConfigUI() {
+		const set = (id, value) => {
+			const sel = getSelect(id);
+			if (!sel) {return;}
+			// 自定义波特率不在预设列表中时补一个选项
+			if (id === 'baudSel' && !sel.options.some((o) => o.value === String(value))) {
+				sel.setOptions([...sel.options, { value: String(value), label: String(value) }]);
+			}
+			if (sel.value !== value) {sel.value = value;}
+		};
+		set('portSel', state.config.port);
+		set('baudSel', String(state.config.baudRate));
+		set('dataBitsSel', String(state.config.dataBits));
+		set('stopSel', String(state.config.stopBits));
+		set('paritySel', state.config.parity);
+		set('newlineSel', state.config.newline);
+	}
+
+	// 端口列表：只重建端口下拉选项（保留选中值）
+	function updatePortsUI() {
+		const sel = getSelect('portSel');
+		if (!sel) {return;}
+		sel.setOptions([
+			{ value: '', label: t('（请选择串口）', '(Select a port)') },
+			...state.ports.map((p) => ({ value: p.path, label: p.manufacturer ? `${p.path} — ${p.manufacturer}` : p.path })),
+		]);
+		sel.value = state.config.port && sel.options.some((o) => o.value === state.config.port)
+			? state.config.port
+			: (state.ports[0]?.path || '');
+		sel.onchange = (v) => { state.config.port = v; };
+	}
+
+	// 波特率列表：只重建波特率下拉
+	function updateBaudUI() {
+		const sel = getSelect('baudSel');
+		if (!sel) {return;}
+		const opts = state.baudRates.map((r) => ({ value: String(r), label: String(r) }));
+		if (!state.baudRates.includes(state.config.baudRate)) {
+			opts.push({ value: String(state.config.baudRate), label: String(state.config.baudRate) });
+		}
+		sel.setOptions(opts);
+		sel.value = String(state.config.baudRate);
+		sel.onchange = (v) => { state.config.baudRate = Number(v); };
+	}
+
+	// 发送目标下拉：模板增删/保存后只重建下拉与发送行
+	function updateTargetUI() {
+		const sel = getSelect('targetSel');
+		if (!sel) {return;}
+		if (state.sendMode !== 'raw' && !state.templates.some((tpl) => tpl.id === state.sendMode)) {
+			state.sendMode = 'raw';
+		}
+		sel.setOptions([
+			{ value: 'raw', label: t('原始发送', 'Raw Send') },
+			...state.templates.map((tpl) => ({ value: tpl.id, label: tpl.name + (tpl.description ? ` — ${tpl.description}` : '') })),
+		]);
+		sel.value = state.sendMode;
+		sel.onchange = (v) => { state.sendMode = v; updateSendRow(); };
+		updateSendRow();
+	}
+
+	// 发送行：切换发送目标时只更新占位提示与按钮组，不重建界面
+	function updateSendRow() {
+		const input = document.getElementById('sendInput');
+		if (input) {
+			input.placeholder = state.sendMode === 'raw'
+				? t('原始数据发送（HEX，如 AA 55 01 02）', 'Raw data send (HEX, e.g. AA 55 01 02)')
+				: t('输入载荷 HEX（如 01 02 {len:2}），发送时自动附加包头与校验和（包尾）', 'Payload HEX (e.g. 01 02 {len:2}); header and checksum (tail) appended on send');
+		}
+		const group = document.getElementById('sendBtnGroup');
+		if (!group) {return;}
+		group.innerHTML = '';
+		const btnSend = el('button', '', t('发送', 'Send'));
+		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput);
+		const btnPin = el('button', 'secondary', t('＋固定', '＋Pin'));
+		btnPin.dataset.tip = t('将当前发送模式与内容固定为快捷按钮', 'Pin current send mode & content as a quick button');
+		btnPin.onclick = pinCurrent;
+		group.appendChild(btnSend);
+		group.appendChild(btnPin);
+		if (state.sendMode !== 'raw') {
+			group.appendChild(editBtn());
+			group.appendChild(deleteBtn());
+		}
+	}
+
+	// 乱码检测：只同步复选框与阈值
+	function updateGarbageUI() {
+		const check = document.getElementById('garbageCheck');
+		if (check) {check.checked = state.garbageDetect.enabled;}
+		const threshold = document.getElementById('garbageThreshold');
+		if (threshold) {
+			threshold.value = String(state.garbageDetect.threshold);
+			threshold.disabled = !state.garbageDetect.enabled;
+		}
+	}
+
+	// 日志选项：只同步时间戳与 TX/RX 显示模式
+	function updateLogOptionsUI() {
+		const ts = document.getElementById('tsCheck');
+		if (ts) {ts.checked = state.logOptions.showTimestamp;}
+		const tx = getSelect('txModeSel');
+		if (tx) {tx.value = state.logOptions.txMode;}
+		const rx = getSelect('rxModeSel');
+		if (rx) {rx.value = state.logOptions.rxMode;}
+	}
+
 	function renderTopbar() {
 		const bar = el('div', 'topbar');
-		bar.appendChild(el('span', 'status-text status-path', t(`已连接串口：${state.connectedPath}`, `Connected: ${state.connectedPath}`)));
+		const pathEl = el('span', 'status-text status-path', t(`已连接串口：${state.connectedPath}`, `Connected: ${state.connectedPath}`));
+		pathEl.id = 'statusPath';
+		bar.appendChild(pathEl);
 
 		const status = el('span', 'status-text');
-		status.append(el('span', `status-dot ${state.connected ? 'connected' : ''}`), document.createTextNode(state.connected ? t('已连接', 'Connected') : t('未连接', 'Disconnected')));
+		const dot = el('span', `status-dot ${state.connected ? 'connected' : ''}`);
+		dot.id = 'statusDot';
+		const txt = el('span', '', state.connected ? t('已连接', 'Connected') : t('未连接', 'Disconnected'));
+		txt.id = 'statusText';
+		status.append(dot, txt);
 		bar.appendChild(status);
 
 		const btnNew = newTemplateBtn();
 		const btnImport = importBtn();
 		const btnExport = el('button', 'secondary', t('导出配置', 'Export Config'));
 		btnExport.onclick = () => post({ type: 'exportConfig' });
-		bar.appendChild(btnNew);
-		bar.appendChild(btnImport);
-		bar.appendChild(btnExport);
+		// 操作按钮作为一个功能组整体换行，不被拆散
+		const actions = el('div', 'topbar-actions');
+		actions.appendChild(btnNew);
+		actions.appendChild(btnImport);
+		actions.appendChild(btnExport);
+		bar.appendChild(actions);
 		return bar;
 	}
 
@@ -156,16 +523,14 @@
 
 		const portWrap = el('div', 'field');
 		portWrap.appendChild(el('label', '', t('端口', 'Port')));
-		const portSel = el('select', 'port-select');
-		portSel.appendChild(el('option', '', t('（请选择串口）', '(Select a port)')));
-		for (const p of state.ports) {
-			const opt = el('option', '', p.manufacturer ? `${p.path} — ${p.manufacturer}` : p.path);
-			opt.value = p.path;
-			portSel.appendChild(opt);
-		}
-		portSel.value = state.config.port;
-		portSel.onchange = () => { state.config.port = portSel.value; };
-		portWrap.appendChild(portSel);
+		const portSel = makeSelect('portSel', 'port-select',
+			[
+				{ value: '', label: t('（请选择串口）', '(Select a port)') },
+				...state.ports.map((p) => ({ value: p.path, label: p.manufacturer ? `${p.path} — ${p.manufacturer}` : p.path })),
+			],
+			state.config.port,
+			(v) => { state.config.port = v; });
+		portWrap.appendChild(portSel.el);
 
 		const btnRefresh = el('button', 'secondary', t('刷新', 'Refresh'));
 		btnRefresh.onclick = () => post({ type: 'listPorts' });
@@ -174,75 +539,53 @@
 
 		const baudWrap = el('div', 'field');
 		baudWrap.appendChild(el('label', '', t('波特率', 'Baud Rate')));
-		const baudSel = el('select');
-		for (const r of state.baudRates) {
-			const opt = el('option', '', String(r));
-			opt.value = String(r);
-			baudSel.appendChild(opt);
-		}
+		const baudOpts = state.baudRates.map((r) => ({ value: String(r), label: String(r) }));
 		if (!state.baudRates.includes(state.config.baudRate)) {
-			const opt = el('option', '', String(state.config.baudRate));
-			opt.value = String(state.config.baudRate);
-			baudSel.appendChild(opt);
+			baudOpts.push({ value: String(state.config.baudRate), label: String(state.config.baudRate) });
 		}
-		baudSel.value = String(state.config.baudRate);
-		baudSel.onchange = () => { state.config.baudRate = Number(baudSel.value); };
-		baudWrap.appendChild(baudSel);
+		const baudSel = makeSelect('baudSel', '', baudOpts, String(state.config.baudRate),
+			(v) => { state.config.baudRate = Number(v); });
+		baudWrap.appendChild(baudSel.el);
 		row.appendChild(baudWrap);
 
 		const dataBitsWrap = el('div', 'field');
 		dataBitsWrap.appendChild(el('label', '', t('数据位', 'Data Bits')));
-		const dataBitsSel = el('select');
-		for (const v of [8, 7, 6, 5]) {
-			const opt = el('option', '', String(v));
-			opt.value = String(v);
-			dataBitsSel.appendChild(opt);
-		}
-		dataBitsSel.value = String(state.config.dataBits);
-		dataBitsSel.onchange = () => { state.config.dataBits = Number(dataBitsSel.value); };
-		dataBitsWrap.appendChild(dataBitsSel);
+		const dataBitsSel = makeSelect('dataBitsSel', '',
+			[8, 7, 6, 5].map((v) => ({ value: String(v), label: String(v) })),
+			String(state.config.dataBits),
+			(v) => { state.config.dataBits = Number(v); });
+		dataBitsWrap.appendChild(dataBitsSel.el);
 		row.appendChild(dataBitsWrap);
 
 		const stopWrap = el('div', 'field');
 		stopWrap.appendChild(el('label', '', t('停止位', 'Stop Bits')));
-		const stopSel = el('select');
-		for (const v of [1, 2]) {
-			const opt = el('option', '', String(v));
-			opt.value = String(v);
-			stopSel.appendChild(opt);
-		}
-		stopSel.value = String(state.config.stopBits);
-		stopSel.onchange = () => { state.config.stopBits = Number(stopSel.value); };
-		stopWrap.appendChild(stopSel);
+		const stopSel = makeSelect('stopSel', '',
+			[1, 2].map((v) => ({ value: String(v), label: String(v) })),
+			String(state.config.stopBits),
+			(v) => { state.config.stopBits = Number(v); });
+		stopWrap.appendChild(stopSel.el);
 		row.appendChild(stopWrap);
 
 		const parityWrap = el('div', 'field');
 		parityWrap.appendChild(el('label', '', t('校验位', 'Parity')));
-		const paritySel = el('select');
-		for (const [v, label] of [['none', t('无', 'None')], ['even', t('偶校验', 'Even')], ['odd', t('奇校验', 'Odd')], ['mark', 'Mark'], ['space', 'Space']]) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			paritySel.appendChild(opt);
-		}
-		paritySel.value = state.config.parity;
-		paritySel.onchange = () => { state.config.parity = paritySel.value; };
-		parityWrap.appendChild(paritySel);
+		const paritySel = makeSelect('paritySel', '',
+			[['none', t('无', 'None')], ['even', t('偶校验', 'Even')], ['odd', t('奇校验', 'Odd')], ['mark', 'Mark'], ['space', 'Space']],
+			state.config.parity,
+			(v) => { state.config.parity = v; });
+		parityWrap.appendChild(paritySel.el);
 		row.appendChild(parityWrap);
 
 		const newlineWrap = el('div', 'field');
 		newlineWrap.appendChild(el('label', '', t('行尾', 'Line Ending')));
-		const newlineSel = el('select');
-		for (const [v, label] of [['', t('无', 'None')], ['\\n', 'LF (\\n)'], ['\\r\\n', 'CRLF (\\r\\n)']]) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			newlineSel.appendChild(opt);
-		}
-		newlineSel.value = state.config.newline;
-		newlineSel.onchange = () => { state.config.newline = newlineSel.value; };
-		newlineWrap.appendChild(newlineSel);
+		const newlineSel = makeSelect('newlineSel', '',
+			[['', t('无', 'None')], ['\\n', 'LF (\\n)'], ['\\r\\n', 'CRLF (\\r\\n)']],
+			state.config.newline,
+			(v) => { state.config.newline = v; });
+		newlineWrap.appendChild(newlineSel.el);
 		row.appendChild(newlineWrap);
 
 		const btnConnect = el('button', state.connected ? 'danger' : '', state.connected ? t('断开', 'Disconnect') : t('连接', 'Connect'));
+		btnConnect.id = 'connectBtn';
 		btnConnect.onclick = () => {
 			if (state.connected) {
 				post({ type: 'close' });
@@ -261,50 +604,50 @@
 
 		// 发送栏：选择原始发送或命令包打包发送
 		const sendRow = el('div', 'raw-send-row');
-		const targetSel = el('select', 'send-target-select');
-		const optRaw = el('option', '', t('原始发送', 'Raw Send'));
-		optRaw.value = 'raw';
-		targetSel.appendChild(optRaw);
-		for (const tpl of state.templates) {
-			const opt = el('option', '', tpl.name + (tpl.description ? ` — ${tpl.description}` : ''));
-			opt.value = tpl.id;
-			targetSel.appendChild(opt);
-		}
 		if (state.sendMode !== 'raw' && !state.templates.some((tpl) => tpl.id === state.sendMode)) {
 			state.sendMode = 'raw';
 		}
-		targetSel.value = state.sendMode;
-		targetSel.onchange = () => { state.sendMode = targetSel.value; render(); };
-		sendRow.appendChild(targetSel);
+		const targetSel = makeSelect('targetSel', 'send-target-select',
+			[
+				{ value: 'raw', label: t('原始发送', 'Raw Send') },
+				...state.templates.map((tpl) => ({ value: tpl.id, label: tpl.name + (tpl.description ? ` — ${tpl.description}` : '') })),
+			],
+			state.sendMode,
+			(v) => { state.sendMode = v; updateSendRow(); });
+		sendRow.appendChild(targetSel.el);
 
 		const sendInput = el('input', 'send-input');
+		sendInput.id = 'sendInput';
 		sendInput.type = 'text';
 		sendInput.value = state.sendInput || '';
 		sendInput.placeholder = state.sendMode === 'raw'
 			? t('原始数据发送（HEX，如 AA 55 01 02）', 'Raw data send (HEX, e.g. AA 55 01 02)')
 			: t('输入载荷 HEX（如 01 02 {len:2}），发送时自动附加包头与校验和（包尾）', 'Payload HEX (e.g. 01 02 {len:2}); header and checksum (tail) appended on send');
 		sendInput.oninput = () => { state.sendInput = sendInput.value; };
-		sendInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') {sendNow();} });
+		sendInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') {sendCommand(state.sendMode, state.sendInput);} });
 		sendRow.appendChild(sendInput);
 
 		const btnSend = el('button', '', t('发送', 'Send'));
-		btnSend.onclick = sendNow;
-		sendRow.appendChild(btnSend);
-
+		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput);
 		const btnPin = el('button', 'secondary', t('＋固定', '＋Pin'));
 		btnPin.dataset.tip = t('将当前发送模式与内容固定为快捷按钮', 'Pin current send mode & content as a quick button');
 		btnPin.onclick = pinCurrent;
-		sendRow.appendChild(btnPin);
-
+		// 操作按钮作为一个功能组整体换行，不被拆散
+		const btnGroup = el('div', 'btn-group');
+		btnGroup.id = 'sendBtnGroup';
+		btnGroup.appendChild(btnSend);
+		btnGroup.appendChild(btnPin);
 		if (state.sendMode !== 'raw') {
-			sendRow.appendChild(editBtn());
-			sendRow.appendChild(deleteBtn());
+			btnGroup.appendChild(editBtn());
+			btnGroup.appendChild(deleteBtn());
 		}
+		sendRow.appendChild(btnGroup);
 		body.appendChild(sendRow);
 
 		// 乱码检测
 		const garbageRow = el('div', 'conn-row');
 		const garbageCheck = el('input');
+		garbageCheck.id = 'garbageCheck';
 		garbageCheck.type = 'checkbox';
 		garbageCheck.checked = state.garbageDetect.enabled;
 		garbageCheck.onchange = () => {
@@ -316,6 +659,7 @@
 		garbageRow.appendChild(el('label', '', t('乱码自动断开', 'Auto-disconnect on garbage')));
 
 		const thresholdInput = el('input');
+		thresholdInput.id = 'garbageThreshold';
 		thresholdInput.type = 'number';
 		thresholdInput.min = '1';
 		thresholdInput.max = '99';
@@ -341,24 +685,21 @@
 		function postGarbageDetect() {
 			post({ type: 'updateGarbageDetect', config: { ...state.garbageDetect } });
 		}
+	}
 
-		function sendNow() {
-			sendCommand(state.sendMode, state.sendInput);
+	// 固定当前发送内容为快捷按钮（模块级，供发送行局部更新复用）
+	function pinCurrent() {
+		const text = (state.sendInput || '').trim();
+		if (!text) {return;}
+		let name;
+		if (state.sendMode === 'raw') {
+			name = 'RAW ' + (text.length > 18 ? text.slice(0, 18) + '…' : text);
+		} else {
+			const tpl = state.templates.find((t) => t.id === state.sendMode);
+			name = (tpl ? tpl.name : t('命令包', 'Packet'));
+			if (text) {name += ' · ' + (text.length > 12 ? text.slice(0, 12) + '…' : text);}
 		}
-
-		function pinCurrent() {
-			const text = (state.sendInput || '').trim();
-			if (!text) {return;}
-			let name;
-			if (state.sendMode === 'raw') {
-				name = 'RAW ' + (text.length > 18 ? text.slice(0, 18) + '…' : text);
-			} else {
-				const tpl = state.templates.find((t) => t.id === state.sendMode);
-				name = (tpl ? tpl.name : t('命令包', 'Packet'));
-				if (text) {name += ' · ' + (text.length > 12 ? text.slice(0, 12) + '…' : text);}
-			}
-			post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name });
-		}
+		post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name });
 	}
 
 	// 通用发送：templateId 为空或 'raw' = 原始发送（附加行尾），否则为命令包打包发送
@@ -511,30 +852,44 @@
 		const body = el('div', 'section-body');
 
 		const controls = el('div', 'log-controls');
-		const filterSel = el('select');
-		for (const [v, label] of [['all', t('全部', 'All')], ['tx', t('仅发送', 'TX only')], ['rx', t('仅接收', 'RX only')]]) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			filterSel.appendChild(opt);
-		}
-		filterSel.value = state.logFilter;
-		filterSel.onchange = () => { state.logFilter = filterSel.value; renderLog(); };
-		controls.appendChild(el('label', '', t('过滤', 'Filter')));
-		controls.appendChild(filterSel);
+		const filterSel = makeSelect('logFilterSel', '',
+			[['all', t('全部', 'All')], ['tx', t('仅发送', 'TX only')], ['rx', t('仅接收', 'RX only')]],
+			state.logFilter,
+			(v) => { state.logFilter = v; renderLog(); });
+		// 标签+控件作为一个功能组整体换行，不被拆散
+		const filterGroup = el('div', 'ctrl-group');
+		filterGroup.appendChild(el('label', '', t('过滤', 'Filter')));
+		filterGroup.appendChild(filterSel.el);
+		controls.appendChild(filterGroup);
 
-		const modeSel = el('select');
-		for (const [v, label] of [['hex', 'HEX'], ['ascii', 'ASCII']]) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			modeSel.appendChild(opt);
-		}
-		modeSel.value = state.logMode;
-		modeSel.onchange = () => { state.logMode = modeSel.value; renderLog(); };
-		controls.appendChild(el('label', '', t('显示', 'Display')));
-		controls.appendChild(modeSel);
+		// TX/RX 显示模式分开设置，各自独立记忆
+		const makeModeSel = (id, value, onchange) => {
+			return makeSelect(id, '', [['hex', 'HEX'], ['ascii', 'ASCII']], value, onchange);
+		};
+		// 标签+控件作为一个功能组整体换行，不被拆散
+		const txModeGroup = el('div', 'ctrl-group');
+		txModeGroup.appendChild(el('label', '', t('TX 显示', 'TX disp.')));
+		const txModeSel = makeModeSel('txModeSel', state.logOptions.txMode, (v) => {
+			state.logOptions.txMode = v;
+			post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+			renderLog();
+		});
+		txModeGroup.appendChild(txModeSel.el);
+		controls.appendChild(txModeGroup);
+
+		const rxModeGroup = el('div', 'ctrl-group');
+		rxModeGroup.appendChild(el('label', '', t('RX 显示', 'RX disp.')));
+		const rxModeSel = makeModeSel('rxModeSel', state.logOptions.rxMode, (v) => {
+			state.logOptions.rxMode = v;
+			post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+			renderLog();
+		});
+		rxModeGroup.appendChild(rxModeSel.el);
+		controls.appendChild(rxModeGroup);
 
 		const tsLabel = el('label', '');
 		const tsCheck = el('input');
+		tsCheck.id = 'tsCheck';
 		tsCheck.type = 'checkbox';
 		tsCheck.checked = state.logOptions.showTimestamp;
 		tsCheck.onchange = () => {
@@ -586,13 +941,15 @@
 	}
 
 	// 构建单条日志行：返回 { row, match }，match 为该行新增的搜索匹配数
-	function createLogRow(l, mode, term, startGlobal) {
+	// 显示模式按方向取 TX/RX 各自设置
+	function createLogRow(l, term, startGlobal) {
 		const row = el('div', `log-entry ${l.dir}`);
 		if (state.logOptions.showTimestamp) {
 			row.appendChild(el('span', 'time', l.time));
 		}
 		row.appendChild(el('span', 'dir', l.dir.toUpperCase()));
 		const payload = el('span', 'payload');
+		const mode = l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode;
 		const text = mode === 'hex' ? l.hex : bytesToAscii(hexToBytes(l.hex));
 		const match = renderPayload(payload, text, term, startGlobal);
 		row.appendChild(payload);
@@ -606,7 +963,7 @@
 		if (state.logFilter !== 'all' && l.dir !== state.logFilter) {return;}
 		const emptyTip = list.querySelector('.empty-tip');
 		if (emptyTip) {emptyTip.remove();}
-		const { row } = createLogRow(l, state.logMode, '', 0);
+		const { row } = createLogRow(l, '', 0);
 		list.appendChild(row);
 		if (state.autoScroll) {list.scrollTop = list.scrollHeight;}
 	}
@@ -627,7 +984,7 @@
 		}
 		let globalMatch = 0;
 		for (const l of visible) {
-			const { row, match } = createLogRow(l, state.logMode, term, globalMatch);
+			const { row, match } = createLogRow(l, term, globalMatch);
 			globalMatch = match;
 			list.appendChild(row);
 		}
@@ -838,15 +1195,11 @@
 		const csGrid = el('div', 'form-grid');
 		const csAlgo = el('div', 'form-row');
 		csAlgo.appendChild(el('label', '', t('算法', 'Algorithm')));
-		const selAlgo = el('select');
-		for (const [v, label] of Object.entries(state.algorithmLabels)) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			selAlgo.appendChild(opt);
-		}
-		selAlgo.value = tpl.checksum.algorithm;
-		selAlgo.onchange = () => { tpl.checksum.algorithm = selAlgo.value; };
-		csAlgo.appendChild(selAlgo);
+		const selAlgo = makeSelect('', '',
+			Object.entries(state.algorithmLabels).map(([v, label]) => ({ value: v, label })),
+			tpl.checksum.algorithm,
+			(v) => { tpl.checksum.algorithm = v; });
+		csAlgo.appendChild(selAlgo.el);
 		csGrid.appendChild(csAlgo);
 
 		const csStart = el('div', 'form-row');
@@ -869,15 +1222,11 @@
 
 		const csOrder = el('div', 'form-row');
 		csOrder.appendChild(el('label', '', t('字节序（多字节校验结果）', 'Byte order (multi-byte checksum result)')));
-		const selOrder = el('select');
-		for (const [v, label] of [['big', t('大端 (高字节在前)', 'Big-endian (MSB first)')], ['little', t('小端 (低字节在前)', 'Little-endian (LSB first)')]]) {
-			const opt = el('option', '', label);
-			opt.value = v;
-			selOrder.appendChild(opt);
-		}
-		selOrder.value = tpl.checksum.byteOrder;
-		selOrder.onchange = () => { tpl.checksum.byteOrder = selOrder.value; };
-		csOrder.appendChild(selOrder);
+		const selOrder = makeSelect('', '',
+			[['big', t('大端 (高字节在前)', 'Big-endian (MSB first)')], ['little', t('小端 (低字节在前)', 'Little-endian (LSB first)')]],
+			tpl.checksum.byteOrder,
+			(v) => { tpl.checksum.byteOrder = v; });
+		csOrder.appendChild(selOrder.el);
 		csGrid.appendChild(csOrder);
 		body.appendChild(csGrid);
 		modal.appendChild(body);
@@ -910,7 +1259,9 @@
 		function closeEditor() {
 			document.removeEventListener('keydown', onEsc);
 			state.editing = null;
-			render();
+			// 只移除遮罩，不重建主界面，避免日志区被重建/清空/闪烁
+			const mask = document.querySelector('.modal-mask');
+			if (mask) {mask.remove();}
 		}
 	}
 
@@ -957,34 +1308,41 @@
 				if (state.config.port && !state.ports.some((p) => p.path === state.config.port)) {
 					state.config.port = state.ports[0]?.path || '';
 				}
-				render();
+				ensureRendered();
+				updatePortsUI();
 				break;
 			case 'baudRates':
 				state.baudRates = msg.rates;
-				render();
+				ensureRendered();
+				updateBaudUI();
 				break;
 			case 'algorithmLabels':
 				state.algorithmLabels = msg.labels;
-				render();
+				ensureRendered();
+				// 算法标签仅在编辑器打开时使用，初始化下发一次；不重建界面
 				break;
 			case 'templates':
 				state.templates = msg.templates;
 				if (state.sendMode !== 'raw' && !state.templates.some((tpl) => tpl.id === state.sendMode)) {
 					state.sendMode = 'raw';
 				}
-				render();
+				ensureRendered();
+				updateTargetUI();
 				break;
 			case 'config':
 				state.config = { ...state.config, ...msg.config };
-				render();
+				ensureRendered();
+				updateConfigUI();
 				break;
 			case 'garbageDetect':
 				state.garbageDetect = { ...state.garbageDetect, ...msg.config };
-				render();
+				ensureRendered();
+				updateGarbageUI();
 				break;
 			case 'logOptions':
-				state.logOptions = { ...state.logOptions, ...msg.config };
-				render();
+				state.logOptions = { showTimestamp: true, txMode: 'ascii', rxMode: 'ascii', ...state.logOptions, ...msg.config };
+				ensureRendered();
+				updateLogOptionsUI();
 				break;
 			case 'quickCommands':
 				state.quickCommands = msg.commands || [];
@@ -997,7 +1355,8 @@
 			case 'status':
 				state.connected = msg.connected;
 				if (msg.path) {state.connectedPath = msg.path;}
-				render();
+				ensureRendered();
+				updateTopStatus();
 				break;
 			case 'log': {
 				state.logs.push({ time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data });
@@ -1017,7 +1376,7 @@
 				break;
 			case 'editTemplate':
 				state.editing = { template: msg.template, isNew: msg.isNew };
-				render();
+				if (fullRendered) {renderEditor();} else {render();}
 				break;
 			case 'templateSaved': {
 				state.editing = null;
@@ -1025,7 +1384,11 @@
 				const idx = state.templates.findIndex((tpl) => tpl.id === msg.template.id);
 				if (idx >= 0) {state.templates[idx] = msg.template;}
 				else {state.templates.push(msg.template);}
-				render();
+				ensureRendered();
+				updateTargetUI();
+				// 移除编辑/重命名遮罩，不重建界面
+				const mask = document.querySelector('.modal-mask');
+				if (mask) {mask.remove();}
 				break;
 			}
 		}

@@ -188,7 +188,7 @@ export class SerialViewController {
 
 			case 'exportConfig':
 				try {
-					await this.templates.exportToFile();
+					await this.templates.exportToFile(this.loadQuickCommands());
 				} catch (e) {
 					void vscode.window.showErrorMessage(
 						vscode.l10n.t('Export failed: {0}', e instanceof Error ? e.message : String(e))
@@ -198,10 +198,25 @@ export class SerialViewController {
 
 			case 'importConfig':
 				try {
-					const count = await this.templates.importFromFile();
-					if (count > 0) {
+					const result = await this.templates.importFromFile();
+					if (result.templatesImported > 0) {
 						this.post({ type: 'templates', templates: this.templates.getAll() });
-						void vscode.window.showInformationMessage(vscode.l10n.t('Successfully imported {0} command(s)', count));
+						void vscode.window.showInformationMessage(
+							vscode.l10n.t('Successfully imported {0} command(s)', result.templatesImported)
+						);
+					}
+					if (result.quickCommands && result.quickCommands.length > 0) {
+						// 合并快捷命令：同 id 覆盖，无 id 生成新 id
+						const map = new Map(this.loadQuickCommands().map((c) => [c.id, c]));
+						for (const c of result.quickCommands) {
+							if (!c || !c.name) {continue;}
+							map.set(c.id || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, c);
+						}
+						this.saveQuickCommands([...map.values()]);
+						this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+						void vscode.window.showInformationMessage(
+							vscode.l10n.t('Successfully imported {0} quick command(s)', result.quickCommands.length)
+						);
 					}
 				} catch (e) {
 					void vscode.window.showErrorMessage(
@@ -256,7 +271,11 @@ export class SerialViewController {
 			case 'updateLogOptions': {
 				const cfg = msg.config as LogOptions;
 				if (!cfg) {return;}
-				this.saveLogOptions({ showTimestamp: cfg.showTimestamp !== false });
+				this.saveLogOptions({
+					showTimestamp: cfg.showTimestamp !== false,
+					txMode: cfg.txMode === 'hex' ? 'hex' : 'ascii',
+					rxMode: cfg.rxMode === 'hex' ? 'hex' : 'ascii',
+				});
 				break;
 			}
 
@@ -344,7 +363,12 @@ export class SerialViewController {
 	private static readonly logOptionsKey = 'serialCommander.logOptions.v1';
 
 	private loadLogOptions(): LogOptions {
-		return this.context.globalState.get<LogOptions>(SerialViewController.logOptionsKey, { showTimestamp: true });
+		const stored = this.context.globalState.get<Partial<LogOptions> | undefined>(SerialViewController.logOptionsKey);
+		return {
+			showTimestamp: stored?.showTimestamp !== false,
+			txMode: stored?.txMode === 'hex' ? 'hex' : 'ascii',
+			rxMode: stored?.rxMode === 'hex' ? 'hex' : 'ascii',
+		};
 	}
 
 	private saveLogOptions(cfg: LogOptions): void {
@@ -450,7 +474,7 @@ export function createSerialEditorPanel(context: vscode.ExtensionContext): vscod
 	}
 	const panel = vscode.window.createWebviewPanel(
 		'serialCommander.editor',
-		'Serial Commander',
+		vscode.l10n.t('Serial Commander'),
 		vscode.ViewColumn.Beside,
 		{
 			enableScripts: true,
@@ -485,15 +509,18 @@ function getSerialHtml(context: vscode.ExtensionContext, webview: vscode.Webview
 	const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'style.css'));
 	const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'main.js'));
 	const nonce = getNonce();
+	const isZh = vscode.env.language.toLowerCase().startsWith('zh');
+	const docTitle = isZh ? '串口指挥官' : 'Serial Commander';
+	const htmlLang = isZh ? 'zh-CN' : 'en';
 
 	return /* html */ `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${htmlLang}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
 <link rel="stylesheet" href="${styleUri}">
-<title>Serial Commander</title>
+<title>${docTitle}</title>
 </head>
 <body>
 <div id="app"></div>

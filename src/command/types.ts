@@ -93,6 +93,10 @@ export interface QuickCommand {
 export interface LogOptions {
 	/** 日志行是否显示时间戳 */
 	showTimestamp: boolean;
+	/** TX（发送）日志显示模式：hex | ascii */
+	txMode: 'hex' | 'ascii';
+	/** RX（接收）日志显示模式：hex | ascii */
+	rxMode: 'hex' | 'ascii';
 }
 
 /** 导出的配置文件结构 */
@@ -100,6 +104,8 @@ export interface ExportConfigFile {
 	version: 1;
 	exportedAt: string;
 	templates: CommandTemplate[];
+	/** 快捷命令（v0.1.2+，兼容旧文件可缺省） */
+	quickCommands?: QuickCommand[];
 }
 
 const CHECKSUM_ALGORITHM_LABELS_EN: Record<ChecksumAlgorithm, string> = {
