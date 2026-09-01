@@ -1,0 +1,16 @@
+{
+	"Failed to open panel: {0}": "打开面板失败: {0}",
+	"Failed to open in editor: {0}": "在编辑器区打开失败: {0}",
+	"Serial error: {0}": "串口错误: {0}",
+	"Garbage data detected on serial port (printable character ratio too low). Connection closed automatically. Please check baud rate, data bits, stop bits and parity settings.": "检测到串口乱码（可打印字符占比过低），已自动断开连接。请检查波特率/数据位/停止位/校验位设置是否与设备匹配。",
+	"Command template not found": "未找到命令模板",
+	"Nothing to send: header and payload are both empty": "没有可发送的内容：包头与载荷均为空",
+	"Export failed: {0}": "导出失败: {0}",
+	"Import failed: {0}": "导入失败: {0}",
+	"Successfully imported {0} command(s)": "成功导入 {0} 条命令配置",
+	"Please enter HEX data to send": "请输入要发送的 HEX 数据",
+	"Invalid HEX data format": "HEX 数据格式错误",
+	"Failed to enumerate serial ports: {0}": "枚举串口失败: {0}",
+	"Failed to handle panel message: {0}": "处理面板消息失败: {0}",
+	"Failed to handle editor panel message: {0}": "处理编辑器面板消息失败: {0}"
+}

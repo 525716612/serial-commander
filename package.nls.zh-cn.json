@@ -1,0 +1,12 @@
+{
+	"displayName": "串口指挥官",
+	"description": "强大的串口通信工具，支持自定义命令构建器与校验和自动计算。",
+	"command.category": "Serial Commander",
+	"command.openPanel.title": "Serial Commander: 打开串口终端",
+	"command.openEditor.title": "Serial Commander: 在编辑器中打开",
+	"command.searchInLog.title": "Serial Commander: 搜索日志",
+	"viewsContainers.serialCommanderPanel.title": "串口指挥官",
+	"views.serialCommander.view.name": "串口指挥官",
+	"config.title": "串口指挥官",
+	"config.defaultBaudRate.description": "打开串口时的默认波特率"
+}

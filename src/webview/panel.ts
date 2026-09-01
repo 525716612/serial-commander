@@ -1,0 +1,537 @@
+// Webview 视图控制器：串口工具主界面
+// - SerialViewProvider：注册在底部面板（panel 容器，与终端同区域），视图可被用户拖到侧边栏
+// - createSerialEditorPanel：在编辑器区（Editor）打开同一界面
+// 两者共享 SerialViewController 中的串口/模板/配置/消息处理逻辑。
+
+import * as vscode from 'vscode';
+import { SerialManager, type GarbageDetectOptions } from '../serial/SerialManager.js';
+import { TemplateStore } from '../command/templateStore.js';
+import { buildCommand, buildCommandFromInput, bytesToHex, CommandBuildError } from '../command/commandBuilder.js';
+import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type LogOptions } from '../command/types.js';
+
+interface PanelMessage {
+	type: string;
+	[key: string]: unknown;
+}
+
+const BAUD_RATES = [1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+/** 与容器无关的共享控制器：串口管理、模板、配置与消息处理。 */
+export class SerialViewController {
+	private serial = new SerialManager();
+	private readonly templates: TemplateStore;
+
+	constructor(
+		private readonly context: vscode.ExtensionContext,
+		private readonly webview: vscode.Webview,
+		private readonly post: (msg: Record<string, unknown>) => void
+	) {
+		this.templates = new TemplateStore(context);
+	}
+
+	/** 每次视图创建时重建串口管理器：关闭视图即断开串口 */
+	/** 呼出日志搜索（Ctrl+F 命令入口） */
+	focusSearch(): void {
+		this.post({ type: 'openSearch' });
+	}
+
+	init(): void {
+		this.serial.dispose();
+		this.serial = new SerialManager();
+		this.serial.onData = (data) => {
+			this.post({ type: 'log', direction: 'rx', data: bytesToHex(data), time: new Date() });
+		};
+		this.serial.onError = (err) => {
+			void vscode.window.showErrorMessage(vscode.l10n.t('Serial error: {0}', err.message));
+		};
+		this.serial.onClose = () => {
+			this.post({ type: 'status', connected: false });
+		};
+		this.serial.onGarbageDetected = () => {
+			void this.serial.close();
+			this.post({ type: 'status', connected: false });
+			void vscode.window.showWarningMessage(
+				vscode.l10n.t(
+					'Garbage data detected on serial port (printable character ratio too low). Connection closed automatically. Please check baud rate, data bits, stop bits and parity settings.'
+				)
+			);
+		};
+	}
+
+	dispose(): void {
+		this.serial.dispose();
+	}
+
+	async handleMessage(msg: PanelMessage): Promise<void> {
+		switch (msg.type) {
+			case 'webviewFocus':
+				// 同步 webview 聚焦状态到 when 上下文（参照终端 terminalFocus 机制），
+				// 使 ctrl+f 键绑定仅在焦点位于插件界面内时命中，避免误触发/拦截编辑器查找
+				void vscode.commands.executeCommand('setContext', 'serialCommander.focused', !!msg.focused);
+				break;
+
+			case 'init':
+				// 先下发轻量数据；端口枚举（首次需加载串口原生模块，较慢）最后执行，不阻塞界面初始化
+				this.post({ type: 'baudRates', rates: BAUD_RATES });
+				this.post({ type: 'algorithmLabels', labels: getChecksumAlgorithmLabels(vscode.env.language) });
+				this.post({ type: 'paramTypeLabels', labels: getParamTypeLabels(vscode.env.language) });
+				this.post({ type: 'templates', templates: this.templates.getAll() });
+				this.post({ type: 'config', config: this.loadConfig() });
+				this.post({ type: 'garbageDetect', config: this.loadGarbageConfig() });
+				this.post({ type: 'logOptions', config: this.loadLogOptions() });
+				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				this.post({ type: 'status', connected: this.serial.isOpen, path: this.serial.currentPath });
+				await this.refreshPorts();
+				break;
+
+			case 'listPorts':
+				await this.refreshPorts();
+				break;
+
+			case 'open': {
+				const config = msg.config as SerialConfig;
+				try {
+					await this.serial.open(config);
+					this.saveConfig(config);
+					this.applyGarbageDetection();
+					this.post({ type: 'status', connected: true, path: config.port });
+				} catch (e) {
+					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+				}
+				break;
+			}
+
+			case 'close':
+				await this.serial.close();
+				this.post({ type: 'status', connected: false });
+				break;
+
+			case 'send': {
+				const templateId = msg.templateId as string;
+				const paramValues = (msg.paramValues ?? {}) as Record<string, string>;
+				const template = this.templates.getAll().find((t) => t.id === templateId);
+				if (!template) {
+					void vscode.window.showErrorMessage(vscode.l10n.t('Command template not found'));
+					return;
+				}
+				try {
+					const bytes = buildCommand(template, paramValues);
+					this.serial.send(bytes);
+					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
+				} catch (e) {
+					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+				}
+				break;
+			}
+
+			case 'sendPayload': {
+				// 用户实时输入载荷发送：命令包定义头部/校验和/尾部，输入内容作为载荷
+				const templateId = msg.templateId as string;
+				const payloadText = (msg.payloadText as string) ?? '';
+				const template = this.templates.getAll().find((t) => t.id === templateId);
+				if (!template) {
+					void vscode.window.showErrorMessage(vscode.l10n.t('Command template not found'));
+					return;
+				}
+				try {
+					const bytes = buildCommandFromInput(template, payloadText);
+					if (bytes.length === 0) {
+						void vscode.window.showWarningMessage(vscode.l10n.t('Nothing to send: header and payload are both empty'));
+						return;
+					}
+					this.serial.send(bytes);
+					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
+				} catch (e) {
+					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+				}
+				break;
+			}
+
+			case 'preview': {
+				const templateId = msg.templateId as string;
+				const paramValues = (msg.paramValues ?? {}) as Record<string, string>;
+				const template = this.templates.getAll().find((t) => t.id === templateId);
+				if (!template) {
+					this.post({ type: 'previewResult', error: vscode.l10n.t('Command template not found') });
+					return;
+				}
+				try {
+					const bytes = buildCommand(template, paramValues);
+					this.post({ type: 'previewResult', hex: bytesToHex(bytes), bytes: bytes.length });
+				} catch (e) {
+					this.post({ type: 'previewResult', error: e instanceof Error ? e.message : String(e) });
+				}
+				break;
+			}
+
+			case 'saveTemplate': {
+				const t = msg.template as CommandTemplate;
+				try {
+					const saved = this.templates.save(t);
+					this.post({ type: 'templateSaved', template: saved });
+				} catch (e) {
+					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+				}
+				break;
+			}
+
+			case 'deleteTemplate': {
+				const id = msg.templateId as string;
+				this.templates.delete(id);
+				this.post({ type: 'templates', templates: this.templates.getAll() });
+				// 顺带清理引用该模板的快捷命令
+				const cmds = this.loadQuickCommands().filter((c) => c.templateId !== id);
+				this.saveQuickCommands(cmds);
+				this.post({ type: 'quickCommands', commands: cmds });
+				break;
+			}
+
+			case 'exportConfig':
+				try {
+					await this.templates.exportToFile();
+				} catch (e) {
+					void vscode.window.showErrorMessage(
+						vscode.l10n.t('Export failed: {0}', e instanceof Error ? e.message : String(e))
+					);
+				}
+				break;
+
+			case 'importConfig':
+				try {
+					const count = await this.templates.importFromFile();
+					if (count > 0) {
+						this.post({ type: 'templates', templates: this.templates.getAll() });
+						void vscode.window.showInformationMessage(vscode.l10n.t('Successfully imported {0} command(s)', count));
+					}
+				} catch (e) {
+					void vscode.window.showErrorMessage(
+						vscode.l10n.t('Import failed: {0}', e instanceof Error ? e.message : String(e))
+					);
+				}
+				break;
+
+			case 'newTemplate': {
+				const name = msg.name as string;
+				this.post({ type: 'editTemplate', template: newTemplate(name || '新命令'), isNew: true });
+				break;
+			}
+
+			case 'editTemplate': {
+				const t = msg.template as CommandTemplate;
+				if (!t) {return;}
+				this.post({ type: 'editTemplate', template: t, isNew: !!msg.isNew });
+				break;
+			}
+
+			case 'updateGarbageDetect': {
+				const cfg = msg.config as { enabled: boolean; threshold: number };
+				if (!cfg) {return;}
+				this.saveGarbageConfig({ enabled: !!cfg.enabled, threshold: Number(cfg.threshold) || 60 });
+				this.applyGarbageDetection();
+				break;
+			}
+
+			case 'rawSend': {
+				const hex = (msg.hex as string) ?? '';
+				try {
+					const bytes = bytesFromHexInput(hex);
+					if (bytes.length === 0) {
+						void vscode.window.showWarningMessage(vscode.l10n.t('Please enter HEX data to send'));
+						return;
+					}
+					this.serial.send(bytes);
+					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
+				} catch (e) {
+					void vscode.window.showErrorMessage(
+						e instanceof CommandBuildError ? e.message : vscode.l10n.t('Invalid HEX data format')
+					);
+				}
+				break;
+			}
+
+			case 'clearLog':
+				this.post({ type: 'logCleared' });
+				break;
+
+			case 'updateLogOptions': {
+				const cfg = msg.config as LogOptions;
+				if (!cfg) {return;}
+				this.saveLogOptions({ showTimestamp: cfg.showTimestamp !== false });
+				break;
+			}
+
+			case 'addQuickCommand': {
+				const templateId = (msg.templateId as string) ?? '';
+				const payload = (msg.payload as string) ?? '';
+				const name = (msg.name as string) || 'Quick';
+				const cmds = this.loadQuickCommands();
+				if (!cmds.some((c) => c.templateId === templateId && c.payload === payload)) {
+					cmds.push({
+						id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+						name,
+						templateId,
+						payload,
+					});
+					this.saveQuickCommands(cmds);
+				}
+				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				break;
+			}
+
+			case 'renameQuickCommand': {
+				const id = msg.id as string;
+				const name = ((msg.name as string) || '').trim();
+				if (!id || !name) {return;}
+				const cmds = this.loadQuickCommands().map((c) => (c.id === id ? { ...c, name } : c));
+				this.saveQuickCommands(cmds);
+				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				break;
+			}
+
+			case 'removeQuickCommand': {
+				const id = msg.id as string;
+				this.saveQuickCommands(this.loadQuickCommands().filter((c) => c.id !== id));
+				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				break;
+			}
+		}
+	}
+
+	private async refreshPorts(): Promise<void> {
+		try {
+			const ports = await this.serial.listPorts();
+			this.post({
+				type: 'ports',
+				ports: ports.map((p) => ({ path: p.path, manufacturer: p.manufacturer || '' })),
+			});
+		} catch (e) {
+			void vscode.window.showErrorMessage(
+				vscode.l10n.t('Failed to enumerate serial ports: {0}', e instanceof Error ? e.message : String(e))
+			);
+		}
+	}
+
+	private static readonly configKey = 'serialCommander.serialConfig.v1';
+
+	private loadConfig(): SerialConfig {
+		return this.context.globalState.get<SerialConfig>(SerialViewController.configKey, {
+			port: '',
+			baudRate: 115200,
+			dataBits: 8,
+			stopBits: 1,
+			parity: 'none',
+			newline: '',
+		});
+	}
+
+	private saveConfig(config: SerialConfig): void {
+		void this.context.globalState.update(SerialViewController.configKey, config);
+	}
+
+	private static readonly garbageKey = 'serialCommander.garbageDetect.v1';
+
+	private loadGarbageConfig(): { enabled: boolean; threshold: number } {
+		return this.context.globalState.get<{ enabled: boolean; threshold: number }>(SerialViewController.garbageKey, {
+			enabled: false,
+			threshold: 60,
+		});
+	}
+
+	private saveGarbageConfig(cfg: { enabled: boolean; threshold: number }): void {
+		void this.context.globalState.update(SerialViewController.garbageKey, cfg);
+	}
+
+	private static readonly logOptionsKey = 'serialCommander.logOptions.v1';
+
+	private loadLogOptions(): LogOptions {
+		return this.context.globalState.get<LogOptions>(SerialViewController.logOptionsKey, { showTimestamp: true });
+	}
+
+	private saveLogOptions(cfg: LogOptions): void {
+		void this.context.globalState.update(SerialViewController.logOptionsKey, cfg);
+	}
+
+	private static readonly quickKey = 'serialCommander.quickCommands.v1';
+
+	private loadQuickCommands(): QuickCommand[] {
+		return this.context.globalState.get<QuickCommand[]>(SerialViewController.quickKey, []);
+	}
+
+	private saveQuickCommands(cmds: QuickCommand[]): void {
+		void this.context.globalState.update(SerialViewController.quickKey, cmds);
+	}
+
+	/** 根据配置启用/停用乱码检测（窗口 64 字节、连续 3 个乱码窗口触发） */
+	private applyGarbageDetection(): void {
+		const cfg = this.loadGarbageConfig();
+		if (!cfg.enabled) {
+			this.serial.setGarbageDetection(null);
+			return;
+		}
+		const threshold = Math.min(0.99, Math.max(0.01, (cfg.threshold || 60) / 100));
+		this.serial.setGarbageDetection({ threshold, windowBytes: 64, minWindows: 3 });
+	}
+}
+
+/** 底部面板视图（panel 容器，与终端同区域）。用户可将该视图直接拖到侧边栏。 */
+export class SerialViewProvider implements vscode.WebviewViewProvider {
+	static readonly viewType = 'serialCommander.view';
+	/** 供测试/诊断统计视图被创建（resolve）的次数 */
+	static resolveCount = 0;
+	/** 当前 provider 实例（供命令入口向视图发消息） */
+	static instance: SerialViewProvider | undefined;
+
+	private view: vscode.WebviewView | undefined;
+	private controller: SerialViewController | undefined;
+
+	constructor(private readonly context: vscode.ExtensionContext) {
+		SerialViewProvider.instance = this;
+	}
+
+	/** 视图是否已创建（供测试/诊断） */
+	get isViewResolved(): boolean {
+		return !!this.view;
+	}
+
+	/** 向当前视图发送打开日志搜索的请求 */
+	focusSearch(): void {
+		this.controller?.focusSearch();
+	}
+
+	resolveWebviewView(webviewView: vscode.WebviewView): void {
+		SerialViewProvider.resolveCount++;
+		this.view = webviewView;
+		console.log('[Serial Commander] bottom panel view resolved, count =', SerialViewProvider.resolveCount);
+
+		const wv = webviewView.webview;
+		wv.options = {
+			enableScripts: true,
+			localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')],
+		};
+		wv.html = getSerialHtml(this.context, wv);
+
+		this.controller?.dispose();
+		this.controller = new SerialViewController(this.context, wv, (msg) => void wv.postMessage(msg));
+		this.controller.init();
+
+		webviewView.onDidDispose(() => {
+			console.log('[Serial Commander] bottom panel view disposed');
+			this.controller?.dispose();
+			this.controller = undefined;
+			this.view = undefined;
+		});
+
+		webviewView.webview.onDidReceiveMessage((msg: PanelMessage) => {
+			this.controller?.handleMessage(msg).catch((e) => {
+				console.error('[Serial Commander] handle panel message failed:', msg?.type, e);
+				void vscode.window.showErrorMessage(
+					vscode.l10n.t('Failed to handle panel message: {0}', e instanceof Error ? e.message : String(e))
+				);
+			});
+		});
+	}
+}
+
+let editorPanel: vscode.WebviewPanel | undefined;
+
+/** Ctrl+F 命令入口：向面板视图或编辑器视图发送打开搜索请求 */
+export function focusSearchInActiveView(): void {
+	SerialViewProvider.instance?.focusSearch();
+	if (editorPanel) {
+		void editorPanel.webview.postMessage({ type: 'openSearch' });
+	}
+}
+
+/** 在编辑器区（Editor）打开同一串口界面；已打开时聚焦并复用 */
+export function createSerialEditorPanel(context: vscode.ExtensionContext): vscode.WebviewPanel {
+	if (editorPanel) {
+		editorPanel.reveal(editorPanel.viewColumn ?? vscode.ViewColumn.Beside, true);
+		return editorPanel;
+	}
+	const panel = vscode.window.createWebviewPanel(
+		'serialCommander.editor',
+		'Serial Commander',
+		vscode.ViewColumn.Beside,
+		{
+			enableScripts: true,
+			retainContextWhenHidden: true,
+			localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media')],
+		}
+	);
+	const wv = panel.webview;
+	wv.html = getSerialHtml(context, wv);
+
+	const controller = new SerialViewController(context, wv, (msg) => void wv.postMessage(msg));
+	controller.init();
+
+	panel.webview.onDidReceiveMessage((msg: PanelMessage) => {
+		controller.handleMessage(msg).catch((e) => {
+			console.error('[Serial Commander] handle editor panel message failed:', msg?.type, e);
+			void vscode.window.showErrorMessage(
+				vscode.l10n.t('Failed to handle editor panel message: {0}', e instanceof Error ? e.message : String(e))
+			);
+		});
+	});
+	panel.onDidDispose(() => {
+		controller.dispose();
+		if (editorPanel === panel) {editorPanel = undefined;}
+	});
+	editorPanel = panel;
+	return panel;
+}
+
+function getSerialHtml(context: vscode.ExtensionContext, webview: vscode.Webview): string {
+	const media = vscode.Uri.joinPath(context.extensionUri, 'media');
+	const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'style.css'));
+	const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'main.js'));
+	const nonce = getNonce();
+
+	return /* html */ `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+<link rel="stylesheet" href="${styleUri}">
+<title>Serial Commander</title>
+</head>
+<body>
+<div id="app"></div>
+<script nonce="${nonce}">
+	// 界面语言（zh 开头为中文，其余按英文）
+	window.__LOCALE__ = ${JSON.stringify(vscode.env.language)};
+	// 捕获页面脚本错误并显示，便于诊断加载失败问题
+	window.addEventListener('error', function (e) {
+		var app = document.getElementById('app');
+		if (app && !app.children.length) {
+			var div = document.createElement('div');
+			div.style.cssText = 'padding:16px;color:#f14c4c;font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;';
+			div.textContent = '界面加载失败: ' + (e.message || e.error || '未知错误');
+			app.appendChild(div);
+		}
+	});
+</script>
+<script nonce="${nonce}" src="${scriptUri}"></script>
+</body>
+</html>`;
+}
+
+function getNonce(): string {
+	let text = '';
+	const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+	for (let i = 0; i < 32; i++) {text += chars.charAt(Math.floor(Math.random() * chars.length));}
+	return text;
+}
+
+/** 将用户输入的 hex 字符串（含分隔符/0x 前缀）解析为字节 */
+function bytesFromHexInput(input: string): Uint8Array {
+	const cleaned = input.replace(/0x/gi, '').replace(/[\s,;:_-]/g, '');
+	if (cleaned.length % 2 !== 0) {throw new CommandBuildError('HEX 长度必须为偶数');}
+	const out = new Uint8Array(cleaned.length / 2);
+	for (let i = 0; i < out.length; i++) {
+		const b = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+		if (Number.isNaN(b)) {throw new CommandBuildError('无效的 HEX 字符');}
+		out[i] = b;
+	}
+	return out;
+}

@@ -1,0 +1,192 @@
+// 串口管理器：封装 serialport，负责端口枚举、连接与数据收发
+
+import type { PortInfo } from '@serialport/bindings-interface';
+import type { SerialPort } from 'serialport';
+import type { SerialConfig } from '../command/types.js';
+
+/**
+ * 延迟加载 serialport 原生模块。
+ * 该模块在 VS Code 扩展宿主的 Electron 环境下可能因 ABI/编译问题加载失败，
+ * 因此不放在模块顶层 require，改为首次使用时再加载，失败时抛出明确错误。
+ */
+async function loadSerialPort(): Promise<typeof import('serialport').SerialPort> {
+	try {
+		const mod = await import('serialport');
+		return mod.SerialPort;
+	} catch (e) {
+		throw new Error(
+			`无法加载串口原生模块 serialport，请确认 node_modules 依赖完整（可在终端运行 npm install）：${e instanceof Error ? e.message : String(e)}`
+		);
+	}
+}
+
+export interface SerialDataHandler {
+	(data: Buffer): void;
+}
+export interface SerialErrorHandler {
+	(err: Error): void;
+}
+export interface SerialCloseHandler {
+	(): void;
+}
+
+/** 乱码检测配置 */
+export interface GarbageDetectOptions {
+	/** 可打印字符占比阈值（0-1），一窗口低于该值视为乱码窗口 */
+	threshold: number;
+	/** 统计窗口大小（字节数） */
+	windowBytes: number;
+	/** 连续出现多少个乱码窗口后判定为乱码 */
+	minWindows: number;
+}
+
+/** 判断字节是否为可打印字符（可打印 ASCII 与常见文本控制符） */
+function isPrintableByte(b: number): boolean {
+	return (b >= 0x20 && b <= 0x7e) || b === 0x09 || b === 0x0a || b === 0x0d;
+}
+
+/**
+ * 乱码检测器：按窗口统计可打印字符占比，连续多个低质量窗口判定为乱码。
+ * 独立成类便于单元测试。
+ */
+export class GarbageDetector {
+	private buf: number[] = [];
+	private badWindows = 0;
+
+	constructor(private readonly options: GarbageDetectOptions) {}
+
+	/** 送入接收字节，返回是否已判定为乱码（判定后自动复位） */
+	feed(data: Uint8Array): boolean {
+		for (const b of data) {
+			this.buf.push(b);
+			if (this.buf.length < this.options.windowBytes) {continue;}
+			let printable = 0;
+			for (const x of this.buf) {
+				if (isPrintableByte(x)) {printable++;}
+			}
+			const ratio = printable / this.buf.length;
+			this.buf = [];
+			if (ratio < this.options.threshold) {
+				this.badWindows++;
+				if (this.badWindows >= this.options.minWindows) {
+					this.reset();
+					return true;
+				}
+			} else {
+				this.badWindows = 0;
+			}
+		}
+		return false;
+	}
+
+	reset(): void {
+		this.buf = [];
+		this.badWindows = 0;
+	}
+}
+
+export class SerialManager {
+	private port: SerialPort | null = null;
+
+	onData: SerialDataHandler = () => {};
+	onError: SerialErrorHandler = () => {};
+	onClose: SerialCloseHandler = () => {};
+	onGarbageDetected: () => void = () => {};
+
+	/** 乱码检测器（null 表示关闭） */
+	private garbageDetector: GarbageDetector | null = null;
+
+	/** 启用/停用乱码检测（开关状态变化或断开时调用） */
+	setGarbageDetection(options: GarbageDetectOptions | null): void {
+		this.garbageDetector = options ? new GarbageDetector(options) : null;
+	}
+
+	get isOpen(): boolean {
+		return this.port?.isOpen ?? false;
+	}
+
+	get currentPath(): string {
+		return this.port?.path ?? '';
+	}
+
+	async listPorts(): Promise<PortInfo[]> {
+		const SerialPort = await loadSerialPort();
+		return SerialPort.list();
+	}
+
+	async open(config: SerialConfig): Promise<void> {
+		if (!config.port) {throw new Error('未选择串口');}
+		if (this.port?.isOpen) {
+			await this.close();
+		}
+		const SerialPort = await loadSerialPort();
+		const port = new SerialPort(
+			{
+				path: config.port,
+				baudRate: config.baudRate,
+				dataBits: config.dataBits,
+				stopBits: config.stopBits,
+				parity: config.parity,
+				autoOpen: false,
+			},
+			(err) => {
+				if (err) {this.onError(err);}
+			}
+		);
+
+		await new Promise<void>((resolve, reject) => {
+			port.open((err) => {
+				if (err) {
+					reject(new Error(`打开串口 ${config.port} 失败: ${err.message}`));
+				} else {
+					resolve();
+				}
+			});
+		});
+
+		this.port = port;
+		port.on('data', (data: Buffer) => {
+			this.onData(data);
+			if (this.garbageDetector && this.garbageDetector.feed(data)) {
+				this.setGarbageDetection(null);
+				this.onGarbageDetected();
+			}
+		});
+		port.on('error', (err: Error) => this.onError(err));
+		port.on('close', () => {
+			this.port = null;
+			this.setGarbageDetection(null);
+			this.onClose();
+		});
+	}
+
+	async close(): Promise<void> {
+		if (!this.port) {return;}
+		const port = this.port;
+		this.port = null;
+		if (port.isOpen) {
+			await new Promise<void>((resolve) => {
+				port.close(() => resolve());
+			});
+		}
+	}
+
+	write(data: Uint8Array | string): void {
+		if (!this.port?.isOpen) {throw new Error('串口未连接');}
+		this.port.write(data);
+	}
+
+	/** 发送原始字节（Buffer） */
+	send(bytes: Uint8Array): void {
+		if (!this.port?.isOpen) {throw new Error('串口未连接');}
+		this.port.write(Buffer.from(bytes), (err: Error | null | undefined) => {
+			if (err) {this.onError(err);}
+		});
+	}
+
+	dispose(): void {
+		if (this.port) {
+			void this.close();
+		}
+	}
+}

@@ -1,0 +1,12 @@
+{
+	"displayName": "Serial Commander",
+	"description": "A powerful serial port communication tool with custom command builder and checksum auto-calculation.",
+	"command.category": "Serial Commander",
+	"command.openPanel.title": "Serial Commander: Open Serial Terminal",
+	"command.openEditor.title": "Serial Commander: Open in Editor",
+	"command.searchInLog.title": "Serial Commander: Search in Log",
+	"viewsContainers.serialCommanderPanel.title": "Serial Commander",
+	"views.serialCommander.view.name": "Serial Commander",
+	"config.title": "Serial Commander",
+	"config.defaultBaudRate.description": "Default baud rate used when opening a serial port"
+}
