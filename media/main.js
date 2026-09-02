@@ -1210,7 +1210,11 @@
 	function programScroll(fn) {
 		programmaticScroll = true;
 		fn();
-		setTimeout(() => {programmaticScroll = false;}, 0);
+		// scrollIntoView / scrollTop 赋值派发的 scroll 事件发生在渲染帧阶段，
+		// 重置延迟到下一帧之后，避免程序滚动被误判为用户手动滚动
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {programmaticScroll = false;});
+		});
 	}
 
 	function renderLogSection() {
@@ -1436,7 +1440,9 @@
 		if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
 	}
 
-	function renderLog() {
+	// 全量重建日志列表。jumpToActive=true 表示用户主动跳转（导航/输入新词/选项切换），
+	// 此时即使已手动关闭自动滚动也要定位到当前匹配项；否则尊重 autoScroll，避免搜索把视图锁死在匹配项
+	function renderLog(jumpToActive = false) {
 		const list = document.getElementById('logList');
 		if (!list) {return;}
 		const prevScrollTop = list.scrollTop;
@@ -1469,15 +1475,21 @@
 		state.searchTotal = term ? globalMatch : 0;
 		updateSearchCount();
 		if (term) {
-			// 滚动到当前高亮的匹配（程序滚动不改变自动滚动状态）；无匹配时仍跟随自动滚动
+			// 定位到当前高亮匹配（程序滚动不改变自动滚动状态）；仅用户主动跳转或仍处于底部跟随状态时执行
 			const active = list.querySelector('.search-hit.active');
-			if (active) {programScroll(() => {active.scrollIntoView({ block: 'center' });});}
-			else if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
+			if (active && (jumpToActive || state.autoScroll)) {
+				programScroll(() => {active.scrollIntoView({ block: 'center' });});
+			} else if (state.autoScroll) {
+				programScroll(() => {list.scrollTop = list.scrollHeight;});
+			} else {
+				// 未启用自动滚动时保留用户浏览位置，避免搜索重建导致跳动
+				programScroll(() => {list.scrollTop = prevScrollTop;});
+			}
 		} else if (state.autoScroll) {
 			programScroll(() => {list.scrollTop = list.scrollHeight;});
 		} else {
 			// 未启用自动滚动时保留用户浏览位置，避免新日志导致跳动
-			list.scrollTop = prevScrollTop;
+			programScroll(() => {list.scrollTop = prevScrollTop;});
 		}
 		// 记录最后渲染的日志（供 appendLog 判断是否合并视觉行）
 		state.lastRenderedLog = visible.length ? visible[visible.length - 1] : null;
@@ -1632,7 +1644,7 @@
 		input.oninput = () => {
 			state.searchText = input.value;
 			state.searchActive = 0;
-			renderLog();
+			renderLog(true);
 		};
 		input.onkeydown = (e) => {
 			if (e.key === 'Enter') {
@@ -1646,13 +1658,13 @@
 			state.searchMatchCase = !state.searchMatchCase;
 			btnCase.classList.toggle('active', state.searchMatchCase);
 			state.searchActive = 0;
-			renderLog();
+			renderLog(true);
 		};
 		btnWord.onclick = () => {
 			state.searchWholeWord = !state.searchWholeWord;
 			btnWord.classList.toggle('active', state.searchWholeWord);
 			state.searchActive = 0;
-			renderLog();
+			renderLog(true);
 		};
 		btnUp.onclick = () => navSearch(-1);
 		btnDown.onclick = () => navSearch(1);
@@ -1672,7 +1684,7 @@
 	function navSearch(dir) {
 		if (state.searchTotal <= 0) {return;}
 		state.searchActive = (state.searchActive + dir + state.searchTotal) % state.searchTotal;
-		renderLog();
+		renderLog(true);
 	}
 
 	function closeSearch() {
@@ -1703,7 +1715,7 @@
 		// 同步输入框并应用新搜索词的高亮（无词时不重建，避免空转）
 		const input = document.getElementById('searchInput');
 		if (input) {input.value = state.searchText;}
-		if (state.searchText) {renderLog();}
+		if (state.searchText) {renderLog(true);}
 		requestAnimationFrame(() => {
 			const inp = document.getElementById('searchInput');
 			if (inp) {

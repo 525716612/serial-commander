@@ -4,6 +4,13 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.3] - 2026-09-02
+
+### Fixed
+
+- 修复搜索锁定日志窗口导致滚动失效：搜索有匹配时不再每次重建都强制定位到匹配项，仅主动点击 上一个/下一个（或输入新词）才跳转；已手动上滚浏览时保留浏览位置，可继续自由滚动查看日志
+- 修复程序滚动被误判为用户滚动：滚动标记改为在渲染帧之后重置，搜索高亮跳转/自动跟随触发的滚动事件不再悄悄关闭自动滚动
+
 ## [0.2.2] - 2026-09-02
 
 ### Fixed
