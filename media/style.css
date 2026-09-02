@@ -236,18 +236,22 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .quick-row .quick-btn .quick-label {
 	max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.quick-row .quick-btn .quick-edit,
-.quick-row .quick-btn .quick-rm {
-	opacity: 0; transition: opacity 0.15s ease;
-	font-size: 11px; line-height: 1; padding: 0 2px; border-radius: 3px;
-	cursor: pointer;
+
+/* ---------- 右键菜单 ---------- */
+.context-menu {
+	position: fixed; z-index: 3000; min-width: 140px;
+	padding: 4px; border: 1px solid var(--border); border-radius: 6px;
+	background: var(--vscode-editorWidget-background, #252526);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+	user-select: none;
 }
-.quick-row .quick-btn:hover .quick-edit,
-.quick-row .quick-btn:hover .quick-rm { opacity: 1; }
-.quick-row .quick-btn .quick-edit { color: #8ab4ff; }
-.quick-row .quick-btn .quick-edit:hover { background: rgba(138, 180, 255, 0.25); }
-.quick-row .quick-btn .quick-rm { color: #ff8a8a; }
-.quick-row .quick-btn .quick-rm:hover { background: rgba(255, 138, 138, 0.25); }
+.context-menu-item {
+	padding: 6px 12px; font-size: 12px; border-radius: 4px; cursor: pointer;
+	white-space: nowrap;
+}
+.context-menu-item:hover { background: var(--vscode-list-hoverBackground, #2a2d2e); }
+.context-menu-item.danger { color: var(--danger); }
+.context-menu-item.danger:hover { background: rgba(241, 76, 76, 0.25); }
 
 /* ---------- 日志搜索 ---------- */
 .search-bar {
@@ -339,6 +343,23 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 .empty-tip { color: var(--muted); text-align: center; padding: 24px 0; font-size: 12px; }
 .helper-text { color: var(--muted); font-size: 11px; line-height: 1.5; }
+
+/* 删除命令包选择弹窗 */
+.tpl-picker-list { display: flex; flex-direction: column; gap: 6px; max-height: 45vh; overflow-y: auto; }
+.tpl-picker-item {
+	display: flex; align-items: center; justify-content: space-between; gap: 10px;
+	padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+	background: var(--input-bg); cursor: pointer;
+}
+.tpl-picker-item:hover { border-color: var(--accent); }
+.tpl-picker-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tpl-picker-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-picker-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-picker-del {
+	flex-shrink: 0; font-size: 11px; padding: 2px 8px; border-radius: 3px;
+	color: var(--muted); border: 1px solid var(--border);
+}
+.tpl-picker-item:hover .tpl-picker-del { background: var(--danger); color: #fff; }
 
 /* 日志高亮规则 */
 .hl-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }

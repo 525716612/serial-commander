@@ -313,6 +313,17 @@ export class SerialViewController {
 				break;
 			}
 
+			case 'updateQuickCommand': {
+				const id = msg.id as string;
+				const templateId = (msg.templateId as string) ?? '';
+				const payload = (msg.payload as string) ?? '';
+				if (!id) {return;}
+				const cmds = this.loadQuickCommands().map((c) => (c.id === id ? { ...c, templateId, payload } : c));
+				this.saveQuickCommands(cmds);
+				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				break;
+			}
+
 			case 'removeQuickCommand': {
 				const id = msg.id as string;
 				this.saveQuickCommands(this.loadQuickCommands().filter((c) => c.id !== id));

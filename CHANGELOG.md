@@ -4,6 +4,18 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.5] - 2026-09-02
+
+### Added
+
+- 顶栏「新建命令包」旁新增「删除命令包」按钮：点击弹出选择框列出所有命令包，单击某项即删除、右键某项可直接编辑内容、按 Esc 或点遮罩取消
+- 快捷按钮右键菜单：重命名、删除移入右键菜单，并新增「重新定义内容」（可选择命令包并编辑发送载荷）
+- 固定快捷命令时弹出命名窗口：输入名称确认后才固定（取消/Esc 则不固定）
+
+### Changed
+
+- 移除发送栏中命令包的「删除」按钮与快捷按钮上的内嵌 ✎/× 小按钮（统一收进右键菜单）
+
 ## [0.2.4] - 2026-09-02
 
 ### Changed

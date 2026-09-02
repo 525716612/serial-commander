@@ -797,7 +797,6 @@
 		group.appendChild(btnPin);
 		if (state.sendMode !== 'raw') {
 			group.appendChild(editBtn());
-			group.appendChild(deleteBtn());
 		}
 	}
 
@@ -857,12 +856,14 @@
 		bar.appendChild(status);
 
 		const btnNew = newTemplateBtn();
+		const btnDelete = deleteTemplateBtn();
 		const btnImport = importBtn();
 		const btnExport = el('button', 'secondary', t('导出配置', 'Export Config'));
 		btnExport.onclick = () => post({ type: 'exportConfig' });
 		// 操作按钮作为一个功能组整体换行，不被拆散
 		const actions = el('div', 'topbar-actions');
 		actions.appendChild(btnNew);
+		actions.appendChild(btnDelete);
 		actions.appendChild(btnImport);
 		actions.appendChild(btnExport);
 		bar.appendChild(actions);
@@ -998,7 +999,6 @@
 		btnGroup.appendChild(btnPin);
 		if (state.sendMode !== 'raw') {
 			btnGroup.appendChild(editBtn());
-			btnGroup.appendChild(deleteBtn());
 		}
 		sendRow.appendChild(btnGroup);
 		body.appendChild(sendRow);
@@ -1050,15 +1050,18 @@
 	function pinCurrent() {
 		const text = (state.sendInput || '').trim();
 		if (!text) {return;}
-		let name;
+		let defName;
 		if (state.sendMode === 'raw') {
-			name = 'RAW ' + (text.length > 18 ? text.slice(0, 18) + '…' : text);
+			defName = 'RAW ' + (text.length > 18 ? text.slice(0, 18) + '…' : text);
 		} else {
 			const tpl = state.templates.find((t) => t.id === state.sendMode);
-			name = (tpl ? tpl.name : t('命令包', 'Packet'));
-			if (text) {name += ' · ' + (text.length > 12 ? text.slice(0, 12) + '…' : text);}
+			defName = (tpl ? tpl.name : t('命令包', 'Packet'));
+			if (text) {defName += ' · ' + (text.length > 12 ? text.slice(0, 12) + '…' : text);}
 		}
-		post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name });
+		// 弹出命名窗口，确认后固定；取消则不固定
+		promptInput(t('固定快捷命令', 'Pin Quick Command'), defName, false, (name) => {
+			post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name });
+		});
 	}
 
 	// 通用发送：templateId 为空或 'raw' = 原始发送（附加行尾），否则为命令包打包发送
@@ -1087,36 +1090,146 @@
 		}
 		for (const qc of state.quickCommands) {
 			const b = el('button', 'quick-btn');
-			b.dataset.tip = qc.payload;
 			b.appendChild(el('span', 'quick-label', qc.name));
-			const edit = el('span', 'quick-edit', '✎');
-			edit.dataset.tip = t('重命名', 'Rename');
-			edit.onclick = (e) => { e.stopPropagation(); promptRenameQuick(qc); };
-			b.appendChild(edit);
-			const rm = el('span', 'quick-rm', '×');
-			rm.dataset.tip = t('删除', 'Remove');
-			rm.onclick = (e) => { e.stopPropagation(); post({ type: 'removeQuickCommand', id: qc.id }); };
-			b.appendChild(rm);
 			b.onclick = () => sendCommand(qc.templateId, qc.payload);
+			b.oncontextmenu = (e) => {
+				e.preventDefault();
+				showContextMenu(e.clientX, e.clientY, [
+					{ label: t('重新定义内容', 'Redefine Content'), action: () => promptPayloadQuick(qc) },
+					{ label: t('重命名', 'Rename'), action: () => promptRenameQuick(qc) },
+					{ label: t('删除', 'Delete'), danger: true, action: () => post({ type: 'removeQuickCommand', id: qc.id }) },
+				]);
+			};
 			container.appendChild(b);
 		}
 	}
 
+	// 通用右键菜单：点击外部或 Esc 关闭；items = [{ label, danger?, action }]
+	let contextMenuClose = null; // 当前打开菜单的监听清理函数
+	function showContextMenu(x, y, items) {
+		closeContextMenu();
+		const menu = el('div', 'context-menu');
+		for (const it of items) {
+			const mi = el('div', 'context-menu-item' + (it.danger ? ' danger' : ''), it.label);
+			mi.onclick = () => {
+				closeContextMenu();
+				it.action();
+			};
+			menu.appendChild(mi);
+		}
+		document.body.appendChild(menu);
+		// 位置防溢出：渲染后再校准，保证菜单完整可见
+		menu.style.left = Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth - 4)) + 'px';
+		menu.style.top = Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight - 4)) + 'px';
+
+		function outside(e) {
+			if (!menu.contains(e.target)) {closeContextMenu();}
+		}
+		function onEsc(e) {
+			if (e.key === 'Escape') {closeContextMenu();}
+		}
+		setTimeout(() => {
+			document.addEventListener('mousedown', outside, true);
+			document.addEventListener('keydown', onEsc);
+		}, 0);
+		contextMenuClose = () => {
+			document.removeEventListener('mousedown', outside, true);
+			document.removeEventListener('keydown', onEsc);
+		};
+	}
+
+	function closeContextMenu() {
+		document.querySelectorAll('.context-menu').forEach((m) => m.remove());
+		if (contextMenuClose) {contextMenuClose();}
+		contextMenuClose = null;
+	}
+
 	// 重命名快捷命令：小弹窗输入新名称
 	function promptRenameQuick(qc) {
+		promptInput(t('重命名快捷命令', 'Rename Quick Command'), qc.name, false, (name) => {
+			post({ type: 'renameQuickCommand', id: qc.id, name });
+		});
+	}
+
+	// 重新定义快捷命令内容：可选择命令包并输入新载荷
+	function promptPayloadQuick(qc) {
 		const mask = el('div', 'modal-mask');
 		const modal = el('div', 'modal');
-		modal.style.width = 'min(380px, 90vw)';
+		modal.style.width = 'min(480px, 92vw)';
+		let downOnMask = false;
+		// 绑定的命令包可能已被删除，回退为原始发送
+		let tplId = state.templates.some((t) => t.id === qc.templateId) ? qc.templateId : 'raw';
+
+		modal.appendChild(el('div', 'modal-header', t('重新定义内容', 'Redefine Content')));
+
+		const body = el('div', 'modal-body');
+		const rowTpl = el('div', 'form-row');
+		rowTpl.appendChild(el('label', '', t('命令包', 'Command Package')));
+		const selTpl = makeSelect('', 'send-target-select',
+			[
+				{ value: 'raw', label: t('原始发送', 'Raw Send') },
+				...state.templates.map((tpl) => ({ value: tpl.id, label: tpl.name + (tpl.description ? ` — ${tpl.description}` : '') })),
+			],
+			tplId,
+			(v) => { tplId = v; });
+		rowTpl.appendChild(selTpl.el);
+		body.appendChild(rowTpl);
+
+		const rowPayload = el('div', 'form-row');
+		rowPayload.appendChild(el('label', '', t('内容', 'Content')));
+		const input = el('textarea');
+		input.value = qc.payload;
+		rowPayload.appendChild(input);
+		body.appendChild(rowPayload);
+		modal.appendChild(body);
+
+		const footer = el('div', 'modal-footer');
+		const btnCancel = el('button', 'secondary', t('取消', 'Cancel'));
+		btnCancel.onclick = close;
+		const btnSave = el('button', '', t('保存', 'Save'));
+		btnSave.onclick = () => {
+			const payload = input.value.trim();
+			if (payload) {
+				post({ type: 'updateQuickCommand', id: qc.id, templateId: tplId, payload });
+			}
+			close();
+		};
+		footer.appendChild(btnCancel);
+		footer.appendChild(btnSave);
+		modal.appendChild(footer);
+
+		mask.appendChild(modal);
+		app.appendChild(mask);
+
+		function close() {
+			document.removeEventListener('keydown', onEsc);
+			mask.remove();
+		}
+		function onEsc(e) {
+			if (e.key === 'Escape') {close();}
+		}
+		mask.addEventListener('mousedown', (e) => { downOnMask = e.target === mask; });
+		mask.addEventListener('click', (e) => { if (e.target === mask && downOnMask) {close();} });
+		document.addEventListener('keydown', onEsc);
+		input.focus();
+		input.select();
+	}
+
+	// 通用输入弹窗：输入文本，确认后回调；取消 / Esc / 点遮罩关闭；multiline 时用 textarea
+	function promptInput(title, def, multiline, onConfirm) {
+		const mask = el('div', 'modal-mask');
+		const modal = el('div', 'modal');
+		modal.style.width = 'min(420px, 90vw)';
 		let downOnMask = false;
 
-		modal.appendChild(el('div', 'modal-header', t('重命名快捷命令', 'Rename Quick Command')));
+		modal.appendChild(el('div', 'modal-header', title));
 
 		const body = el('div', 'modal-body');
 		const row = el('div', 'form-row');
-		row.appendChild(el('label', '', t('名称', 'Name')));
-		const input = el('input');
-		input.type = 'text';
-		input.value = qc.name;
+		row.appendChild(el('label', '', multiline ? t('内容', 'Content') : t('名称', 'Name')));
+		const input = multiline ? el('textarea') : el('input');
+		if (!multiline) {input.type = 'text';}
+		input.value = def;
 		row.appendChild(input);
 		body.appendChild(row);
 		modal.appendChild(body);
@@ -1140,13 +1253,15 @@
 		}
 		btnCancel.onclick = close;
 		btnSave.onclick = () => {
-			const name = input.value.trim();
-			if (name) {post({ type: 'renameQuickCommand', id: qc.id, name });}
+			const value = input.value.trim();
+			if (value && onConfirm) {onConfirm(value);}
 			close();
 		};
-		input.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter') {btnSave.click();}
-		});
+		if (!multiline) {
+			input.addEventListener('keydown', (e) => {
+				if (e.key === 'Enter') {btnSave.click();}
+			});
+		}
 		// 按住弹窗拖到遮罩上松开不误关：仅在按下与松开都在遮罩上时关闭
 		mask.addEventListener('mousedown', (e) => { downOnMask = e.target === mask; });
 		mask.addEventListener('click', (e) => { if (e.target === mask && downOnMask) {close();} });
@@ -1165,35 +1280,86 @@
 		btn.onclick = () => post({ type: 'newTemplate', name: t(`命令包${state.templates.length + 1}`, `Package ${state.templates.length + 1}`) });
 		return btn;
 	}
+	function deleteTemplateBtn() {
+		const btn = el('button', 'secondary danger', t('删除命令包', 'Delete Package'));
+		btn.dataset.tip = t('弹出选择框选择要删除的命令包（右键某项可编辑）', 'Pick a package to delete (right-click an item to edit)');
+		btn.onclick = () => deleteTemplatePicker();
+		return btn;
+	}
+	// 删除命令包选择弹窗：单击某项删除；右键某项直接编辑内容；Esc / 点遮罩取消
+	function deleteTemplatePicker() {
+		const mask = el('div', 'modal-mask');
+		const modal = el('div', 'modal');
+		modal.style.width = 'min(420px, 92vw)';
+		let downOnMask = false;
+
+		modal.appendChild(el('div', 'modal-header', t('删除命令包', 'Delete Command Package')));
+
+		const body = el('div', 'modal-body');
+		body.appendChild(el('div', 'helper-text',
+			t('单击命令包删除；右键命令包可编辑其内容。按 Esc 取消。', 'Click a package to delete; right-click to edit its content. Press Esc to cancel.')));
+		const list = el('div', 'tpl-picker-list');
+		body.appendChild(list);
+		modal.appendChild(body);
+
+		const footer = el('div', 'modal-footer');
+		const btnClose = el('button', 'secondary', t('取消', 'Cancel'));
+		btnClose.onclick = close;
+		footer.appendChild(btnClose);
+		modal.appendChild(footer);
+
+		mask.appendChild(modal);
+		app.appendChild(mask);
+
+		function renderList() {
+			list.innerHTML = '';
+			if (state.templates.length === 0) {
+				list.appendChild(el('div', 'empty-tip', t('没有命令包了', 'No more command packages')));
+				return;
+			}
+			state.templates.forEach((tpl) => {
+				const item = el('div', 'tpl-picker-item');
+				const info = el('div', 'tpl-picker-info');
+				info.appendChild(el('span', 'tpl-picker-name', tpl.name));
+				if (tpl.description) {
+					info.appendChild(el('span', 'tpl-picker-desc', tpl.description));
+				}
+				item.appendChild(info);
+				item.appendChild(el('span', 'tpl-picker-del', t('删除', 'Delete')));
+				item.title = t('单击删除，右键编辑内容', 'Click to delete, right-click to edit');
+				item.onclick = () => {
+					post({ type: 'deleteTemplate', templateId: tpl.id });
+					state.templates = state.templates.filter((x) => x.id !== tpl.id);
+					if (state.sendMode === tpl.id) {state.sendMode = 'raw';}
+					renderList();
+				};
+				item.oncontextmenu = (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					close();
+					post({ type: 'editTemplate', template: tpl, isNew: false });
+				};
+				list.appendChild(item);
+			});
+		}
+		renderList();
+
+		function close() {
+			document.removeEventListener('keydown', onEsc);
+			mask.remove();
+		}
+		function onEsc(e) {
+			if (e.key === 'Escape') {close();}
+		}
+		mask.addEventListener('mousedown', (e) => { downOnMask = e.target === mask; });
+		mask.addEventListener('click', (e) => { if (e.target === mask && downOnMask) {close();} });
+		document.addEventListener('keydown', onEsc);
+	}
 	function editBtn() {
 		const btn = el('button', 'secondary', t('编辑', 'Edit'));
 		btn.onclick = () => {
 			const tpl = state.templates.find((tpl) => tpl.id === state.sendMode);
 			if (tpl) {post({ type: 'editTemplate', template: tpl, isNew: false });}
-		};
-		return btn;
-	}
-	function deleteBtn() {
-		const btn = el('button', 'secondary', t('删除', 'Delete'));
-		let armed = false;
-		let timer = null;
-		btn.onclick = () => {
-			if (state.sendMode === 'raw') {return;}
-			if (!armed) {
-				// 二次点击确认（webview 无原生 confirm）
-				armed = true;
-				btn.textContent = t('再点一次确认删除', 'Click again to confirm delete');
-				btn.classList.add('danger');
-				timer = setTimeout(() => {
-					armed = false;
-					btn.textContent = t('删除', 'Delete');
-					btn.classList.remove('danger');
-				}, 3000);
-				return;
-			}
-			if (timer) {clearTimeout(timer);}
-			post({ type: 'deleteTemplate', templateId: state.sendMode });
-			state.sendMode = 'raw';
 		};
 		return btn;
 	}
