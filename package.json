@@ -5,6 +5,10 @@
   "version": "0.2.3",
   "publisher": "cxy",
   "icon": "media/extension-icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/525716612/serial-commander.git"
+  },
   "engines": {
     "vscode": "^1.134.0"
   },
