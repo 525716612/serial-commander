@@ -28,6 +28,7 @@
 		searchWholeWord: false, // 全字匹配（词边界）
 		baudRates: [],
 		logs: [],
+		lastRenderedLog: null, // 最近一次渲染/追加的日志（供合并视觉行判断）
 		logFilter: 'rx', // all | tx | rx
 		autoScroll: true,
 		autoScrollTouched: false, // 用户是否手动操作过自动滚动复选框
@@ -1204,6 +1205,14 @@
 		return btn;
 	}
 
+	// 程序化滚动标记：自动跟随/高亮跳转触发的 scroll 事件不视为用户离开底部，不参与自动滚动开关判定
+	let programmaticScroll = false;
+	function programScroll(fn) {
+		programmaticScroll = true;
+		fn();
+		setTimeout(() => {programmaticScroll = false;}, 0);
+	}
+
 	function renderLogSection() {
 		const section = el('div', 'section log-section');
 		const title = el('div', 'section-title', t('收发日志', 'TX/RX Log'));
@@ -1342,6 +1351,8 @@
 		const logList = el('div', 'log-list');
 		logList.id = 'logList';
 		logList.addEventListener('scroll', () => {
+			// 程序主动滚动（自动跟随/高亮跳转）不改变自动滚动状态，仅用户手动滚动参与判定
+			if (programmaticScroll) {return;}
 			const nearBottom = logList.scrollTop + logList.clientHeight >= logList.scrollHeight - 4;
 			if (!nearBottom && state.autoScroll) {
 				// 手动上滚：自动取消自动滚动，并同步复选框
@@ -1411,18 +1422,18 @@
 		if (state.logFilter !== 'all' && l.dir !== state.logFilter) {return;}
 		const emptyTip = list.querySelector('.empty-tip');
 		if (emptyTip) {emptyTip.remove();}
-		// 找前一条同方向日志：过滤视图下列表最后一行即对应最后一条同方向记录
-		let prevSame = null;
-		for (let i = state.logs.length - 2; i >= 0; i--) {
-			if (state.logs[i].dir === l.dir) {prevSame = state.logs[i]; break;}
-		}
-		if (prevSame && shouldMerge(l, prevSame) && list.lastElementChild && list.lastElementChild.classList.contains('log-entry')) {
+		// 合并依据“上一次渲染的行所对应的日志”，与列表最后一行保持一致，避免跨方向内容串行
+		const prev = state.lastRenderedLog;
+		if (prev && shouldMerge(l, prev) && list.lastElementChild && list.lastElementChild.classList.contains('log-entry')) {
 			const payload = list.lastElementChild.querySelector('.payload');
 			appendPayload(payload, l, '', 0);
-		} else {
-			list.appendChild(createLogRow(l, '', 0).row);
+			state.lastRenderedLog = l;
+			if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
+			return;
 		}
-		if (state.autoScroll) {list.scrollTop = list.scrollHeight;}
+		list.appendChild(createLogRow(l, '', 0).row);
+		state.lastRenderedLog = l;
+		if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
 	}
 
 	function renderLog() {
@@ -1437,6 +1448,7 @@
 			list.appendChild(el('div', 'empty-tip', t('暂无日志', 'No logs yet')));
 			state.searchTotal = 0;
 			updateSearchCount();
+			state.lastRenderedLog = null;
 			return;
 		}
 		let globalMatch = 0;
@@ -1457,15 +1469,18 @@
 		state.searchTotal = term ? globalMatch : 0;
 		updateSearchCount();
 		if (term) {
-			// 滚动到当前高亮的匹配
+			// 滚动到当前高亮的匹配（程序滚动不改变自动滚动状态）；无匹配时仍跟随自动滚动
 			const active = list.querySelector('.search-hit.active');
-			if (active) {active.scrollIntoView({ block: 'center' });}
+			if (active) {programScroll(() => {active.scrollIntoView({ block: 'center' });});}
+			else if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
 		} else if (state.autoScroll) {
-			list.scrollTop = list.scrollHeight;
+			programScroll(() => {list.scrollTop = list.scrollHeight;});
 		} else {
 			// 未启用自动滚动时保留用户浏览位置，避免新日志导致跳动
 			list.scrollTop = prevScrollTop;
 		}
+		// 记录最后渲染的日志（供 appendLog 判断是否合并视觉行）
+		state.lastRenderedLog = visible.length ? visible[visible.length - 1] : null;
 	}
 
 	// 将文本按关键词分段渲染：匹配段用 <mark> 高亮，返回累计的全局匹配数

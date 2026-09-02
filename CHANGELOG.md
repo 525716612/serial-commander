@@ -4,6 +4,15 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.2] - 2026-09-02
+
+### Fixed
+
+- 修复自动滚动失效的问题：缺少的程序化滚动标记导致滚动事件处理抛错，自动滚动开关状态机整体失效（勾选着却不滚动，搜索框出现后更为明显）
+- 修复搜索跳转/自动跟随误关自动滚动：程序触发的滚动（自动滚到底、高亮跳转）不再被判定为用户手动离开底部
+- 修复「全部」过滤视图下相邻日志合并可能串到其他方向的视觉行（改用最后渲染的日志做合并判定）
+- 搜索词无匹配时，新到达的日志仍跟随自动滚动
+
 ## [0.2.1] - 2026-09-02
 
 ### Added
