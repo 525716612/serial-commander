@@ -4,6 +4,12 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.4] - 2026-09-02
+
+### Changed
+
+- 悬浮提示不再有延时：鼠标停留立即显示、移出立即消失（去掉了 300ms 显示延时与 600ms 隐藏延时）
+
 ## [0.2.3] - 2026-09-02
 
 ### Fixed

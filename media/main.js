@@ -648,13 +648,11 @@
 		tipTarget = null;
 		tipEl.style.display = 'none';
 	}
-	// 移出触发元素后延迟隐藏，给用户留出阅读时间（重新进入会取消）
+	// 移出触发元素后立即隐藏（不等待，避免悬浮窗残留）
 	function scheduleHide() {
 		clearTimeout(tipTimer);
 		clearTimeout(hideTimer);
-		hideTimer = setTimeout(() => {
-			if (tipEl.style.display === 'block') {hideTip();}
-		}, 600);
+		hideTip();
 	}
 	document.addEventListener('mouseover', (e) => {
 		const target = e.target.closest ? e.target.closest('[data-tip]') : null;
@@ -668,7 +666,7 @@
 			tipEl.textContent = target.dataset.tip;
 			tipEl.style.display = 'block';
 			placeTip();
-		}, 300);
+		}, 0);
 	});
 	document.addEventListener('mouseout', (e) => {
 		const rel = e.relatedTarget;
