@@ -4,6 +4,24 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.1] - 2026-09-02
+
+### Added
+
+- 日志 TX/RX 标识开关：可关闭 `[TX]`/`[RX]` 前缀显示（持久化保存）
+- 未收到 `\n`/`\r` 时相邻同方向数据块合并为同一视觉行，不再按数据块强制换行（HEX 模式下块边界以空格分隔）
+- Ctrl+F 呼出日志搜索时自动填入当前选中的文本（跨多行选区取第一行）；无选区时保留上次搜索词
+
+### Changed
+
+- 颜色选择器预设色板改为与浏览器原生 `<input type="color">` 一致的原生 17 色（黑/白/灰渐变 + 经典基本色）
+- 色板 hover 描边与原生一致：深色块亮描边、浅色块暗描边（按亮度自动区分，任意主题下清晰可见）
+- 取色区光标与原生一致：SV 平面不再显示十字准星，色相条改为抓手（grab）光标
+
+### Fixed
+
+- 修复调色盘拖动取色后点「✓」应用不生效的问题：未手动编辑 hex 输入框时，应用面板内实时调色结果而非输入框中的旧值
+
 ## [0.2.0] - 2026-09-01
 
 ### Added

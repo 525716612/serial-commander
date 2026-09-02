@@ -10,7 +10,7 @@
 	--danger: #f14c4c;
 	--ok: #4ec9b0;
 	--tx: #4fc1ff;
-	--rx: #4ec9b0;
+	--rx: #6ee7c8;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -68,6 +68,42 @@ select, input[type="text"], input[type="number"], textarea {
 }
 select:focus, input:focus, textarea:focus { outline: 1px solid var(--accent); }
 input[type="checkbox"] { accent-color: var(--accent); }
+/* 自定义颜色选择器（自绘，点击外部可收起，替代原生调色盘） */
+.cp-select { position: relative; display: inline-block; vertical-align: middle; }
+.cp-select .cp-trigger {
+	display: flex; align-items: center; gap: 6px;
+	background: var(--input-bg); color: var(--input-fg);
+	border: 1px solid var(--border); border-radius: 3px;
+	padding: 2px 6px; font-size: 12px; line-height: 1.4;
+	cursor: pointer; user-select: none; font-family: inherit;
+}
+.cp-select .cp-trigger:hover { border-color: var(--accent); }
+.cp-select .cp-swatch { width: 16px; height: 16px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.25); flex-shrink: 0; }
+.cp-select .cp-hex { font-family: Consolas, "Courier New", monospace; font-size: 11px; color: var(--input-fg); min-width: 48px; text-align: left; }
+.cp-select .cp-panel {
+	position: fixed; z-index: 1000;
+	background: var(--vscode-editorWidget-background, #252526);
+	border: 1px solid var(--border); border-radius: 4px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+	padding: 8px; width: 184px;
+	opacity: 0; transform: translateY(-6px) scale(0.98);
+	transform-origin: top left;
+	pointer-events: none;
+	transition: opacity 0.15s ease-out, transform 0.15s ease-out;
+}
+.cp-select .cp-panel.up { transform: translateY(6px) scale(0.98); transform-origin: bottom left; }
+.cp-select.open .cp-panel { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+.cp-sv { width: 100%; height: 112px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.15); touch-action: none; display: block; }
+.cp-hue { width: 100%; height: 12px; margin-top: 6px; border-radius: 3px; cursor: grab; touch-action: none; display: block; }
+.cp-hue.grabbing { cursor: grabbing; }
+.cp-palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+.cp-cell { width: 100%; aspect-ratio: 1; border-radius: 3px; border: 1px solid rgba(128, 128, 128, 0.55); cursor: pointer; }
+/* hover 描边与原生一致：深色块亮描边、浅色块暗描边（.light 由 JS 按亮度标记），任意主题下清晰 */
+.cp-cell:hover { outline: 2px solid rgba(255, 255, 255, 0.9); outline-offset: 1px; }
+.cp-cell.light:hover { outline-color: rgba(0, 0, 0, 0.7); }
+.cp-custom { display: flex; gap: 4px; margin-top: 8px; }
+.cp-custom input { flex: 1; min-width: 0; font-family: Consolas, "Courier New", monospace; font-size: 11px; }
+.cp-custom button { padding: 2px 8px; font-size: 11px; }
 
 /* ---------- 自定义下拉组件（替代原生 select，展开/收起带淡入+滑动动画） ---------- */
 .cs-select { position: relative; display: inline-block; vertical-align: middle; }
@@ -255,7 +291,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 .log-list {
 	font-family: Consolas, "Courier New", monospace;
-	font-size: 12px; flex: 1; min-height: 0; overflow-y: auto;
+	font-size: var(--log-font-size, 13px); flex: 1; min-height: 0; overflow-y: auto;
 	background: var(--vscode-terminal-background, #1a1a1a);
 	border-radius: 4px; padding: 6px 8px;
 	display: flex; flex-direction: column; gap: 2px;
@@ -302,6 +338,20 @@ input[type="checkbox"] { accent-color: var(--accent); }
 
 
 .empty-tip { color: var(--muted); text-align: center; padding: 24px 0; font-size: 12px; }
+.helper-text { color: var(--muted); font-size: 11px; line-height: 1.5; }
+
+/* 日志高亮规则 */
+.hl-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.hl-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--input-bg); }
+.hl-item .hl-swatch { width: 18px; height: 18px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.25); flex-shrink: 0; cursor: pointer; }
+.hl-item .hl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+.hl-item .hl-name:hover { color: var(--accent); }
+.hl-item button { padding: 2px 8px; font-size: 11px; }
+.hl-options { flex-direction: row !important; flex-wrap: wrap; align-items: center; gap: 6px 12px !important; }
+.hl-options label { color: var(--muted); font-size: 12px; cursor: pointer; }
+
+/* 日志中规则命中的高亮文本 */
+.hl-rule { border-radius: 2px; padding: 0 1px; }
 
 /* ---------- 自定义悬停提示 ---------- */
 .custom-tooltip {

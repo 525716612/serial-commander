@@ -89,14 +89,39 @@ export interface QuickCommand {
 	payload: string;
 }
 
+/** 日志高亮规则：匹配日志内容并用指定颜色高亮 */
+export interface HighlightRule {
+	id: string;
+	/** 规则显示名称 */
+	name: string;
+	/** 匹配内容：普通文本或正则表达式 */
+	pattern: string;
+	/** pattern 是否按正则解析 */
+	isRegex: boolean;
+	/** 是否区分大小写 */
+	matchCase: boolean;
+	/** 高亮颜色（#rrggbb），匹配文本用该色文字 + 半透明背景 */
+	color: string;
+	/** 规则是否启用 */
+	enabled: boolean;
+}
+
 /** 日志显示选项（持久化） */
 export interface LogOptions {
 	/** 日志行是否显示时间戳 */
 	showTimestamp: boolean;
+	/** 日志行是否显示 [TX]/[RX] 标识 */
+	showDir: boolean;
 	/** TX（发送）日志显示模式：hex | ascii */
 	txMode: 'hex' | 'ascii';
 	/** RX（接收）日志显示模式：hex | ascii */
 	rxMode: 'hex' | 'ascii';
+	/** TX 日志颜色（#rrggbb） */
+	txColor: string;
+	/** RX 日志颜色（#rrggbb） */
+	rxColor: string;
+	/** 日志字号（px） */
+	fontSize: number;
 }
 
 /** 导出的配置文件结构 */

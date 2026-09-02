@@ -33,7 +33,8 @@
 		autoScrollTouched: false, // 用户是否手动操作过自动滚动复选框
 		editing: null, // { template, isNew }
 		garbageDetect: { enabled: false, threshold: 60 },
-		logOptions: { showTimestamp: true, txMode: 'ascii', rxMode: 'ascii' }, // txMode/rxMode: hex | ascii（TX/RX 各自独立）
+		logOptions: { showTimestamp: true, showDir: true, txMode: 'ascii', rxMode: 'ascii', txColor: '#4fc1ff', rxColor: '#6ee7c8', fontSize: 13 }, // txMode/rxMode: hex | ascii（TX/RX 各自独立）
+		highlightRules: [], // 日志高亮规则：匹配日志内容用指定颜色高亮
 		quickCommands: [], // { id, name, templateId, payload }
 	};
 
@@ -53,9 +54,20 @@
 		for (let i = 0; i < out.length; i++) {out[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);}
 		return out;
 	};
+	// 字节转可读 ASCII：可打印字符原样保留；\r / \n 归一化为换行（日志区 pre-wrap 渲染换行）；
+	// 其余不可打印字节显示为 '.'
 	const bytesToAscii = (bytes) => {
 		let s = '';
-		for (const b of bytes) {s += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.';}
+		for (let i = 0; i < bytes.length; i++) {
+			const b = bytes[i];
+			if (b === 0x0a || b === 0x0d) {
+				s += '\n';
+				// \r\n 连续出现只算一次换行，避免产生空行
+				if (b === 0x0d && bytes[i + 1] === 0x0a) {i++;}
+			} else {
+				s += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.';
+			}
+		}
 		return s;
 	};
 	const fmtTime = (d) => {
@@ -267,18 +279,346 @@
 		return null;
 	}
 
-	// 点击组件外部任意处：收起当前展开的下拉
+	// 点击组件外部任意处：收起当前展开的下拉 / 颜色面板
 	document.addEventListener('click', (e) => {
 		if (openCustomSelect && !openCustomSelect.el.contains(e.target)) {openCustomSelect.close();}
+		if (openColorPicker && !openColorPicker.el.contains(e.target)) {openColorPicker.close();}
 	});
 	// 窗口尺寸变化时重算展开位置
 	window.addEventListener('resize', () => {
 		if (openCustomSelect) {openCustomSelect.positionList();}
+		if (openColorPicker) {openColorPicker.positionPanel();}
 	});
 	// 页面/日志滚动时收起展开的下拉（fixed 列表脱离文档流，需避免错位）
 	document.addEventListener('scroll', (e) => {
 		if (openCustomSelect && !openCustomSelect.list.contains(e.target)) {openCustomSelect.close();}
+		if (openColorPicker && !openColorPicker.panel.contains(e.target)) {openColorPicker.close();}
 	}, true);
+
+	// ---------------- 自定义颜色选择器（替代原生 input[type=color]） ----------------
+	// 原生颜色弹层是系统级 UI，在 webview 内无法点击外部关闭也没有关闭按钮，故自绘：
+	// 触发按钮 + 弹出面板（预设色板 + hex 输入），点击外部自动收起。
+	let openColorPicker = null; // 当前展开的颜色面板（保证同时只开一个）
+	const colorRegistry = {};
+
+	// ---------------- 颜色工具（Hex <-> HSV） ----------------
+	function hexToRgb(hex) {
+		const n = parseInt(hex.slice(1), 16);
+		return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+	}
+	// 判断颜色明暗：色板浅色块 hover 需用深色描边，深色块用浅色描边（对比色边框，任意主题下可见）
+	function isLightColor(hex) {
+		const [r, g, b] = hexToRgb(hex);
+		return (0.299 * r + 0.587 * g + 0.114 * b) > 140;
+	}
+	function rgbToHex(r, g, b) {
+		const c = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+		return '#' + c(r) + c(g) + c(b);
+	}
+	function rgbToHsv(r, g, b) {
+		r /= 255; g /= 255; b /= 255;
+		const max = Math.max(r, g, b), min = Math.min(r, g, b);
+		const d = max - min;
+		let h = 0;
+		if (d !== 0) {
+			if (max === r) {h = ((g - b) / d) % 6;}
+			else if (max === g) {h = (b - r) / d + 2;}
+			else {h = (r - g) / d + 4;}
+			h *= 60;
+			if (h < 0) {h += 360;}
+		}
+		const s = max === 0 ? 0 : d / max;
+		return [h, s, max];
+	}
+	function hsvToRgb(h, s, v) {
+		const c = v * s;
+		const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+		const m = v - c;
+		let rgb;
+		if (h < 60) {rgb = [c, x, 0];}
+		else if (h < 120) {rgb = [x, c, 0];}
+		else if (h < 180) {rgb = [0, c, x];}
+		else if (h < 240) {rgb = [0, x, c];}
+		else if (h < 300) {rgb = [x, 0, c];}
+		else {rgb = [c, 0, x];}
+		return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
+	}
+
+	class ColorPicker {
+		constructor({ id = '', value = '#4fc1ff', onChange = null } = {}) {
+			this.id = id;
+			this.onchange = onChange;
+			this._value = value;
+			this._open = false;
+
+			this.el = el('div', 'cp-select');
+			if (id) {this.el.id = id;}
+
+			this.trigger = el('button', 'cp-trigger');
+			this.trigger.type = 'button';
+			this.swatch = el('span', 'cp-swatch');
+			this.hex = el('span', 'cp-hex', value);
+			this.trigger.appendChild(this.swatch);
+			this.trigger.appendChild(this.hex);
+
+			this.panel = el('div', 'cp-panel');
+
+			// HSV 取色区：SV 平面（饱和度/亮度）+ 色相条，canvas 绘制、可拖动自由取色
+			this._h = 0; this._s = 1; this._v = 1;
+			this.svCanvas = el('canvas', 'cp-sv');
+			this.svCanvas.width = 168; this.svCanvas.height = 112;
+			this.hueCanvas = el('canvas', 'cp-hue');
+			this.hueCanvas.width = 168; this.hueCanvas.height = 12;
+			this.panel.appendChild(this.svCanvas);
+			this.panel.appendChild(this.hueCanvas);
+
+			// 预设色板：与浏览器原生 <input type="color"> 默认色板一致（Chromium/WebKit 统一 17 色）
+			const PALETTE = ['#000000', '#404040', '#808080', '#c0c0c0', '#ffffff',
+				'#800000', '#ff0000', '#800080', '#ff00ff', '#808000',
+				'#ffff00', '#008000', '#00ff00', '#008080', '#00ffff',
+				'#000080', '#0000ff'];
+			const grid = el('div', 'cp-palette');
+			for (const c of PALETTE) {
+				const cell = el('span', 'cp-cell');
+				cell.style.background = c;
+				cell.dataset.color = c;
+				cell.title = c;
+				if (isLightColor(c)) {cell.classList.add('light');}
+				cell.onclick = () => {
+					this.setValue(c, true);
+					this.close();
+				};
+				grid.appendChild(cell);
+			}
+			this.panel.appendChild(grid);
+
+			// 自定义 hex 输入 + 应用
+			const row = el('div', 'cp-custom');
+			this.input = el('input');
+			this.input.type = 'text';
+			this.input.value = value;
+			this.input.placeholder = '#RRGGBB';
+			this.input.spellcheck = false;
+			const btnApply = el('button', 'secondary', '✓');
+			btnApply.title = t('应用', 'Apply');
+			btnApply.onclick = () => this.applyInput();
+			this.input.addEventListener('keydown', (e) => {
+				if (e.key === 'Enter') {this.applyInput();}
+				e.stopPropagation();
+			});
+			row.appendChild(this.input);
+			row.appendChild(btnApply);
+			this.panel.appendChild(row);
+
+			this.el.appendChild(this.trigger);
+			this.el.appendChild(this.panel);
+
+			// 事件
+			this.trigger.addEventListener('click', (e) => {
+				e.stopPropagation();
+				if (this._open) {this.close();} else {this.open();}
+			});
+			this.panel.addEventListener('mousedown', (e) => {
+				// 点击面板非输入区域时不抢输入框焦点；输入框本身可正常聚焦编辑
+				if (e.target !== this.input && !this.input.contains(e.target)) {e.preventDefault();}
+			});
+			// SV 平面拖动：调整饱和度/亮度（实时更新显示，松手触发 onChange）
+			this.bindDrag(this.svCanvas, (e) => {
+				const rect = this.svCanvas.getBoundingClientRect();
+				let x = (e.clientX - rect.left) * (this.svCanvas.width / rect.width);
+				let y = (e.clientY - rect.top) * (this.svCanvas.height / rect.height);
+				x = Math.max(0, Math.min(this.svCanvas.width, x));
+				y = Math.max(0, Math.min(this.svCanvas.height, y));
+				this._s = x / this.svCanvas.width;
+				this._v = 1 - y / this.svCanvas.height;
+				this.updateFromHsv();
+			});
+			// 色相条拖动：调整色相
+			this.bindDrag(this.hueCanvas, (e) => {
+				const rect = this.hueCanvas.getBoundingClientRect();
+				let x = (e.clientX - rect.left) * (this.hueCanvas.width / rect.width);
+				x = Math.max(0, Math.min(this.hueCanvas.width, x));
+				this._h = (x / this.hueCanvas.width) * 360;
+				this.updateFromHsv();
+			});
+			this.el.addEventListener('focusout', (e) => {
+				if (!this.el.contains(e.relatedTarget)) {this.close();}
+			});
+			this.input.addEventListener('click', (e) => e.stopPropagation());
+			// 手动编辑输入框标记 dirty：打勾应用时以输入框值为准，否则用面板内实时调色结果
+			this.input.addEventListener('input', () => {this._inputDirty = true;});
+			this._inputDirty = false;
+
+			this.setValue(value);
+			if (id) {colorRegistry[id] = this;}
+		}
+
+		get value() {return this._value;}
+		set value(v) {
+			this._value = v;
+			this.swatch.style.background = v;
+			this.hex.textContent = v.toUpperCase();
+			if (this.input && document.activeElement !== this.input) {this.input.value = v;}
+			// 同步 HSV 状态并重绘取色区，保证打开面板时点位定位在当前颜色处（与原生调色盘一致）
+			const [r, g, b] = hexToRgb(v);
+			const [h, s, vv] = rgbToHsv(r, g, b);
+			this._h = h; this._s = s; this._v = vv;
+			if (this.svCanvas) {this.drawSv();}
+			if (this.hueCanvas) {this.drawHue();}
+		}
+
+		setValue(v, fireChange = false) {
+			this.value = v;
+			if (fireChange && this.onchange) {this.onchange(v);}
+		}
+
+		// 拖动中用当前 HSV 合成颜色并更新显示（不触发 onChange，松手时统一触发）
+		updateFromHsv() {
+			const [r, g, b] = hsvToRgb(this._h, this._s, this._v);
+			this.value = rgbToHex(r, g, b);
+			this.drawSv();
+		}
+
+		// 拖动结束：触发一次 onChange
+		fireChange() {
+			if (this.onchange) {this.onchange(this._value);}
+		}
+
+		bindDrag(canvas, handler) {
+			canvas.addEventListener('pointerdown', (e) => {
+				e.preventDefault();
+				canvas.setPointerCapture(e.pointerId);
+				canvas.classList.add('grabbing');
+				handler(e);
+				const move = (ev) => {handler(ev);};
+				const up = () => {
+					canvas.classList.remove('grabbing');
+					canvas.removeEventListener('pointermove', move);
+					canvas.removeEventListener('pointerup', up);
+					this.fireChange();
+				};
+				canvas.addEventListener('pointermove', move);
+				canvas.addEventListener('pointerup', up);
+			});
+		}
+
+		// 绘制 SV 平面（白→当前色相、底黑）与当前选择点
+		drawSv() {
+			const ctx = this.svCanvas.getContext('2d');
+			const w = this.svCanvas.width, h = this.svCanvas.height;
+			const [hr, hg, hb] = hsvToRgb(this._h, 1, 1);
+			const g = ctx.createLinearGradient(0, 0, w, 0);
+			g.addColorStop(0, '#fff');
+			g.addColorStop(1, `rgb(${Math.round(hr)},${Math.round(hg)},${Math.round(hb)})`);
+			ctx.fillStyle = g;
+			ctx.fillRect(0, 0, w, h);
+			const g2 = ctx.createLinearGradient(0, 0, 0, h);
+			g2.addColorStop(0, 'rgba(0,0,0,0)');
+			g2.addColorStop(1, '#000');
+			ctx.fillStyle = g2;
+			ctx.fillRect(0, 0, w, h);
+			// 当前选择点标记（半透明填充 + 白圈 + 黑细描边 + 中心点，任何背景色下都清晰可见）
+			const px = this._s * w, py = (1 - this._v) * h;
+			ctx.beginPath();
+			ctx.arc(px, py, 7, 0, Math.PI * 2);
+			ctx.fillStyle = 'rgba(255,255,255,0.35)';
+			ctx.fill();
+			ctx.strokeStyle = '#fff';
+			ctx.lineWidth = 2;
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.arc(px, py, 7, 0, Math.PI * 2);
+			ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+			ctx.lineWidth = 1;
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+			ctx.fillStyle = '#fff';
+			ctx.fill();
+		}
+
+		// 绘制色相条（红→黄→绿→青→蓝→品红→红）与当前色相指示
+		drawHue() {
+			const ctx = this.hueCanvas.getContext('2d');
+			const w = this.hueCanvas.width;
+			const g = ctx.createLinearGradient(0, 0, w, 0);
+			for (let i = 0; i <= 6; i++) {
+				const [r, gg, b] = hsvToRgb(i * 60, 1, 1);
+				g.addColorStop(i / 6, `rgb(${Math.round(r)},${Math.round(gg)},${Math.round(b)})`);
+			}
+			ctx.fillStyle = g;
+			ctx.fillRect(0, 0, w, this.hueCanvas.height);
+			const x = (this._h / 360) * w;
+			ctx.beginPath();
+			ctx.moveTo(x - 3.5, 0); ctx.lineTo(x + 3.5, 0); ctx.lineTo(x, this.hueCanvas.height);
+			ctx.closePath();
+			ctx.fillStyle = '#fff';
+			ctx.fill();
+		}
+
+		open() {
+			if (openColorPicker && openColorPicker !== this) {openColorPicker.close();}
+			this._open = true;
+			openColorPicker = this;
+			this.positionPanel();
+			this.el.classList.add('open');
+			this.drawSv();
+			this.drawHue();
+			this._inputDirty = false; // 每次打开重新判定输入框是否被手动编辑
+			this.input.value = this._value;
+			this.input.focus();
+			this.input.select();
+		}
+
+		close() {
+			if (!this._open) {return;}
+			this._open = false;
+			if (openColorPicker === this) {openColorPicker = null;}
+			this.el.classList.remove('open');
+		}
+
+		// 面板 fixed 定位：优先展开在下方，空间不足转到上方，并做边界防溢出
+		positionPanel() {
+			const panel = this.panel;
+			panel.style.visibility = 'hidden';
+			panel.style.opacity = '1';
+			panel.style.transform = 'none';
+			const tr = this.trigger.getBoundingClientRect();
+			const pr = panel.getBoundingClientRect();
+			panel.style.visibility = '';
+			panel.style.opacity = '';
+			panel.style.transform = '';
+			const pad = 8;
+			let left = tr.left;
+			if (left + pr.width > window.innerWidth - pad) {left = Math.max(pad, window.innerWidth - pr.width - pad);}
+			let top = tr.bottom + 4;
+			const up = top + pr.height > window.innerHeight - pad;
+			if (up) {top = Math.max(pad, tr.top - pr.height - 4);}
+			panel.style.left = left + 'px';
+			panel.style.top = top + 'px';
+			panel.classList.toggle('up', up);
+		}
+
+		applyInput() {
+			let v = this.input.value.trim();
+			if (v && !v.startsWith('#')) {v = '#' + v;}
+			if (this._inputDirty && !/^#[0-9a-fA-F]{6}$/.test(v)) {
+				this.input.select(); // 手动输入了无效 hex
+				return;
+			}
+			// 未手动改过输入框时，应用面板内实时调色结果（拖 SVG/色相得出的 _value），避免打回旧值
+			const target = this._inputDirty ? v : this._value;
+			this.setValue(target.toLowerCase(), true);
+			this.close();
+		}
+	}
+
+	// id -> ColorPicker 实例注册表（用于同步显示值）
+	function getColorPicker(id) {
+		const inst = colorRegistry[id];
+		if (inst && inst.el && inst.el.isConnected) {return inst;}
+		return null;
+	}
 
 	// ---------------- 自定义悬停提示（替代原生 title，样式可控） ----------------
 	const tipEl = el('div', 'custom-tooltip');
@@ -473,14 +813,34 @@
 		}
 	}
 
-	// 日志选项：只同步时间戳与 TX/RX 显示模式
+	// 日志选项：同步时间戳、TX/RX 标识、显示模式、颜色与字号
 	function updateLogOptionsUI() {
 		const ts = document.getElementById('tsCheck');
 		if (ts) {ts.checked = state.logOptions.showTimestamp;}
+		const dir = document.getElementById('dirCheck');
+		if (dir) {dir.checked = state.logOptions.showDir;}
 		const tx = getSelect('txModeSel');
 		if (tx) {tx.value = state.logOptions.txMode;}
 		const rx = getSelect('rxModeSel');
 		if (rx) {rx.value = state.logOptions.rxMode;}
+		const txC = getColorPicker('txColorPicker');
+		if (txC) {txC.value = state.logOptions.txColor;}
+		const rxC = getColorPicker('rxColorPicker');
+		if (rxC) {rxC.value = state.logOptions.rxColor;}
+		const fs = getSelect('fontSizeSel');
+		if (fs) {
+			if (!fs.options.some((o) => o.value === String(state.logOptions.fontSize))) {
+				fs.setOptions([...fs.options, { value: String(state.logOptions.fontSize), label: `${state.logOptions.fontSize}px` }]);
+			}
+			fs.value = String(state.logOptions.fontSize);
+		}
+	}
+
+	// 应用日志颜色与字号：CSS 变量即时生效（log-list 引用，重建也不丢失）
+	function applyLogStyle() {
+		document.documentElement.style.setProperty('--tx', state.logOptions.txColor);
+		document.documentElement.style.setProperty('--rx', state.logOptions.rxColor);
+		document.documentElement.style.setProperty('--log-font-size', `${state.logOptions.fontSize}px`);
 	}
 
 	function renderTopbar() {
@@ -887,6 +1247,49 @@
 		rxModeGroup.appendChild(rxModeSel.el);
 		controls.appendChild(rxModeGroup);
 
+		// TX/RX 颜色与日志字号：可自由调整（持久化）
+		const txColorGroup = el('div', 'ctrl-group');
+		txColorGroup.appendChild(el('label', '', t('TX 颜色', 'TX color')));
+		const txColorPicker = new ColorPicker({
+			id: 'txColorPicker',
+			value: state.logOptions.txColor,
+			onChange: (v) => {
+				state.logOptions.txColor = v;
+				post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+				applyLogStyle();
+			},
+		});
+		txColorPicker.el.title = t('TX 日志颜色', 'TX log color');
+		txColorGroup.appendChild(txColorPicker.el);
+		controls.appendChild(txColorGroup);
+
+		const rxColorGroup = el('div', 'ctrl-group');
+		rxColorGroup.appendChild(el('label', '', t('RX 颜色', 'RX color')));
+		const rxColorPicker = new ColorPicker({
+			id: 'rxColorPicker',
+			value: state.logOptions.rxColor,
+			onChange: (v) => {
+				state.logOptions.rxColor = v;
+				post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+				applyLogStyle();
+			},
+		});
+		rxColorPicker.el.title = t('RX 日志颜色', 'RX log color');
+		rxColorGroup.appendChild(rxColorPicker.el);
+		controls.appendChild(rxColorGroup);
+
+		const fsGroup = el('div', 'ctrl-group');
+		fsGroup.appendChild(el('label', '', t('字号', 'Font size')));
+		const fontSizeSel = makeSelect('fontSizeSel', '',
+			[10, 11, 12, 13, 14, 15, 16, 18, 20].map((n) => [String(n), `${n}px`]),
+			String(state.logOptions.fontSize), (v) => {
+				state.logOptions.fontSize = Number(v);
+				post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+				applyLogStyle();
+			});
+		fsGroup.appendChild(fontSizeSel.el);
+		controls.appendChild(fsGroup);
+
 		const tsLabel = el('label', '');
 		const tsCheck = el('input');
 		tsCheck.id = 'tsCheck';
@@ -901,6 +1304,20 @@
 		tsLabel.appendChild(document.createTextNode(t('时间戳', 'Timestamp')));
 		controls.appendChild(tsLabel);
 
+		const dirLabel = el('label', '');
+		const dirCheck = el('input');
+		dirCheck.id = 'dirCheck';
+		dirCheck.type = 'checkbox';
+		dirCheck.checked = state.logOptions.showDir;
+		dirCheck.onchange = () => {
+			state.logOptions.showDir = dirCheck.checked;
+			post({ type: 'updateLogOptions', config: { ...state.logOptions } });
+			renderLog();
+		};
+		dirLabel.appendChild(dirCheck);
+		dirLabel.appendChild(document.createTextNode(t('TX/RX 标识', 'TX/RX tag')));
+		controls.appendChild(dirLabel);
+
 		const autoScrollLabel = el('label', '');
 		const autoScrollCheck = el('input');
 		autoScrollCheck.type = 'checkbox';
@@ -914,6 +1331,9 @@
 		controls.appendChild(autoScrollLabel);
 
 		controls.appendChild(el('span', 'spacer'));
+		const btnHighlight = el('button', 'secondary', t('高亮规则', 'Highlight'));
+		btnHighlight.onclick = () => renderHighlightRulesModal();
+		controls.appendChild(btnHighlight);
 		const btnClear = el('button', 'secondary', t('清空', 'Clear'));
 		btnClear.onclick = () => { state.logs = []; renderLog(); };
 		controls.appendChild(btnClear);
@@ -940,20 +1360,48 @@
 		return section;
 	}
 
-	// 构建单条日志行：返回 { row, match }，match 为该行新增的搜索匹配数
 	// 显示模式按方向取 TX/RX 各自设置
-	function createLogRow(l, term, startGlobal) {
-		const row = el('div', `log-entry ${l.dir}`);
-		if (state.logOptions.showTimestamp) {
-			row.appendChild(el('span', 'time', l.time));
-		}
-		row.appendChild(el('span', 'dir', l.dir.toUpperCase()));
-		const payload = el('span', 'payload');
+	function logText(l) {
 		const mode = l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode;
-		const text = mode === 'hex' ? l.hex : bytesToAscii(hexToBytes(l.hex));
-		const match = renderPayload(payload, text, term, startGlobal);
+		return mode === 'hex' ? l.hex : bytesToAscii(hexToBytes(l.hex));
+	}
+
+	// hex 末尾是否为行尾字节（\n / \r）：行尾之后的下一条数据应另起一行
+	function hexEndsWithNewline(hex) {
+		const cleaned = (hex || '').replace(/0x/gi, '').replace(/[\s,;:_-]/g, '');
+		if (cleaned.length < 2) {return false;}
+		const last = parseInt(cleaned.slice(-2), 16);
+		return last === 0x0a || last === 0x0d;
+	}
+
+	// 相邻同方向数据块且前一块末尾无换行符：合并为同一视觉行（没收到 \n 不换行），\cr 处继承串口字节序
+	function shouldMerge(l, prev) {
+		return !!prev && prev.dir === l.dir && !hexEndsWithNewline(prev.hex);
+	}
+
+	// 追加日志内容到已有视觉行：hex 模式块边界加空格分隔，ASCII 模式按原文连续拼接
+	function appendPayload(payload, l, term, startGlobal) {
+		if ((l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex') {
+			payload.appendChild(document.createTextNode(' '));
+		}
+		return renderPayload(payload, logText(l), term, startGlobal);
+	}
+
+	// 构建单条日志的视觉行。showHeader=false 表示合并行内非首条：不显示时间戳与 TX/RX 标识
+	function createLogRow(l, term, startGlobal, showHeader = true) {
+		const row = el('div', `log-entry ${l.dir}`);
+		if (showHeader) {
+			if (state.logOptions.showTimestamp) {
+				row.appendChild(el('span', 'time', l.time));
+			}
+			if (state.logOptions.showDir) {
+				row.appendChild(el('span', 'dir', l.dir.toUpperCase()));
+			}
+		}
+		const payload = el('span', 'payload');
+		const match = renderPayload(payload, logText(l), term, startGlobal);
 		row.appendChild(payload);
-		return { row, match };
+		return { row, payload, match };
 	}
 
 	// 增量追加单条日志（无搜索词时的高频路径），避免全量重建列表导致的卡顿
@@ -963,8 +1411,17 @@
 		if (state.logFilter !== 'all' && l.dir !== state.logFilter) {return;}
 		const emptyTip = list.querySelector('.empty-tip');
 		if (emptyTip) {emptyTip.remove();}
-		const { row } = createLogRow(l, '', 0);
-		list.appendChild(row);
+		// 找前一条同方向日志：过滤视图下列表最后一行即对应最后一条同方向记录
+		let prevSame = null;
+		for (let i = state.logs.length - 2; i >= 0; i--) {
+			if (state.logs[i].dir === l.dir) {prevSame = state.logs[i]; break;}
+		}
+		if (prevSame && shouldMerge(l, prevSame) && list.lastElementChild && list.lastElementChild.classList.contains('log-entry')) {
+			const payload = list.lastElementChild.querySelector('.payload');
+			appendPayload(payload, l, '', 0);
+		} else {
+			list.appendChild(createLogRow(l, '', 0).row);
+		}
 		if (state.autoScroll) {list.scrollTop = list.scrollHeight;}
 	}
 
@@ -983,10 +1440,19 @@
 			return;
 		}
 		let globalMatch = 0;
+		let lastVisible = null;
+		let lastPayload = null;
 		for (const l of visible) {
-			const { row, match } = createLogRow(l, term, globalMatch);
-			globalMatch = match;
-			list.appendChild(row);
+			if (lastVisible && shouldMerge(l, lastVisible)) {
+				// 与上一视觉行合并（同方向且无换行结尾）：内容追加，不再重建行
+				globalMatch = appendPayload(lastPayload, l, term, globalMatch);
+			} else {
+				const r = createLogRow(l, term, globalMatch);
+				globalMatch = r.match;
+				lastPayload = r.payload;
+				list.appendChild(r.row);
+			}
+			lastVisible = l;
 		}
 		state.searchTotal = term ? globalMatch : 0;
 		updateSearchCount();
@@ -1005,8 +1471,19 @@
 	// 将文本按关键词分段渲染：匹配段用 <mark> 高亮，返回累计的全局匹配数
 	// 支持区分大小写（searchMatchCase）与全字匹配（searchWholeWord，词边界）
 	function renderPayload(container, text, term, startGlobal) {
+		// 无启用规则时走快速路径（高频 appendLog 场景）
+		const hasRules = state.highlightRules.some((r) => r.enabled && r.pattern);
+		if (!hasRules) {
+			return renderPayloadInner(container, text, term, startGlobal);
+		}
+		// 有规则：先按规则切段，再在各段内叠加搜索高亮
+		return renderHighlightSegments(container, text, term, startGlobal);
+	}
+
+	// 单段渲染（原 renderPayload 逻辑）：term 为空直接输出文本节点
+	function renderPayloadInner(container, text, term, startGlobal) {
 		if (!term) {
-			container.textContent = text;
+			container.appendChild(document.createTextNode(text));
 			return startGlobal;
 		}
 		const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1032,6 +1509,76 @@
 		}
 		if (i < text.length) {container.appendChild(document.createTextNode(text.slice(i)));}
 		return g;
+	}
+
+	// 按高亮规则把文本切成片段渲染；term 非空时在片段内做搜索高亮
+	function renderHighlightSegments(container, text, term, startGlobal) {
+		const segments = splitByHighlightRules(text);
+		let g = startGlobal;
+		for (const seg of segments) {
+			if (seg.rule) {
+				const span = el('span', 'hl-rule');
+				span.style.color = seg.rule.color;
+				span.style.background = seg.rule.color + '33'; // 20% 透明度同色背景
+				g = renderPayloadInner(span, seg.text, term, g);
+				container.appendChild(span);
+			} else {
+				g = renderPayloadInner(container, seg.text, term, g);
+			}
+		}
+		return g;
+	}
+
+	// 按启用的高亮规则匹配文本，返回 [{ text, rule|null }] 片段；重叠区间并入先匹配的规则
+	function splitByHighlightRules(text) {
+		const ranges = [];
+		for (const rule of state.highlightRules) {
+			if (!rule.enabled || !rule.pattern) {continue;}
+			const re = buildRuleRegex(rule);
+			if (!re) {continue;}
+			let m;
+			re.lastIndex = 0;
+			while ((m = re.exec(text)) !== null) {
+				if (m[0].length === 0) {
+					re.lastIndex++;
+					continue;
+				}
+				ranges.push({ start: m.index, end: m.index + m[0].length, rule });
+			}
+		}
+		if (ranges.length === 0) {return [{ text, rule: null }];}
+		// 按起点排序，同起点区间长的优先（靠前的规则胜出）
+		ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+		const merged = [];
+		for (const r of ranges) {
+			const last = merged[merged.length - 1];
+			if (last && r.start < last.end) {
+				if (r.end > last.end) {last.end = r.end;}
+			} else {
+				merged.push({ start: r.start, end: r.end, rule: r.rule });
+			}
+		}
+		const segments = [];
+		let pos = 0;
+		for (const r of merged) {
+			if (r.start > pos) {segments.push({ text: text.slice(pos, r.start), rule: null });}
+			segments.push({ text: text.slice(r.start, r.end), rule: r.rule });
+			pos = r.end;
+		}
+		if (pos < text.length) {segments.push({ text: text.slice(pos), rule: null });}
+		return segments;
+	}
+
+	// 构建规则匹配正则；普通文本按字面转义，无效正则由调用方忽略
+	function buildRuleRegex(rule) {
+		let src = rule.pattern;
+		if (!rule.isRegex) {src = src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');}
+		const flags = rule.matchCase ? 'g' : 'gi';
+		try {
+			return new RegExp(src, flags);
+		} catch {
+			return null;
+		}
 	}
 
 	function updateSearchCount() {
@@ -1123,17 +1670,31 @@
 		renderLog(); // 仅恢复日志无高亮显示，不重建界面
 	}
 
-	// 打开搜索栏：只切换 .open 类并聚焦，不触发 render() 重建，保证接收中的日志不受影响
+	// 打开搜索栏：自动用当前选中的文本填充搜索词（无选区时保留上次内容）
+	// 只切换 .open 类并聚焦，不触发 render() 重建，保证接收中的日志不受影响
 	function openSearchBar() {
+		const sel = (window.getSelection() || '').toString().trim();
+		if (sel) {
+			// 跨多行选区只取第一行，避免换行符混入搜索词
+			const line = sel.split(/\r?\n/)[0].trim();
+			if (line) {
+				state.searchText = line;
+				state.searchActive = 0;
+			}
+		}
 		state.searchOpen = true;
 		const bar = document.querySelector('.search-bar');
 		if (bar) {bar.classList.add('open');}
+		// 同步输入框并应用新搜索词的高亮（无词时不重建，避免空转）
+		const input = document.getElementById('searchInput');
+		if (input) {input.value = state.searchText;}
+		if (state.searchText) {renderLog();}
 		requestAnimationFrame(() => {
-			const input = document.getElementById('searchInput');
-			if (input) {
-				input.focus();
-				const len = input.value.length;
-				input.setSelectionRange(len, len);
+			const inp = document.getElementById('searchInput');
+			if (inp) {
+				inp.focus();
+				const len = inp.value.length;
+				inp.setSelectionRange(len, len);
 			}
 		});
 	}
@@ -1265,6 +1826,199 @@
 		}
 	}
 
+	// ---------------- 日志高亮规则管理 ----------------
+	function postHighlightRules() {
+		post({ type: 'saveHighlightRules', rules: state.highlightRules });
+	}
+
+	function renderHighlightRulesModal() {
+		const mask = el('div', 'modal-mask');
+		const modal = el('div', 'modal');
+		modal.style.width = 'min(560px, 92vw)';
+		let downOnMask = false;
+
+		modal.appendChild(el('div', 'modal-header', t('高亮规则', 'Highlight Rules')));
+
+		const body = el('div', 'modal-body');
+		const list = el('div', 'hl-list');
+		renderHighlightRuleList(list);
+		body.appendChild(list);
+		const hint = el('div', 'helper-text', t(
+			'规则匹配日志内容并用指定颜色高亮；支持正则（如 \\d+ 匹配数字）。关闭弹窗后实时生效。',
+			'Rules highlight matched log text with the chosen color; regular expressions supported (e.g. \\d+). Changes apply immediately.'
+		));
+		body.appendChild(hint);
+		modal.appendChild(body);
+
+		const footer = el('div', 'modal-footer');
+		const btnAdd = el('button', '', t('＋新增规则', '＋New Rule'));
+		btnAdd.onclick = () => openHighlightRuleEditor(null, () => renderHighlightRuleList(list));
+		const btnClose = el('button', 'secondary', t('关闭', 'Close'));
+		btnClose.onclick = close;
+		footer.appendChild(btnAdd);
+		footer.appendChild(btnClose);
+		modal.appendChild(footer);
+
+		mask.appendChild(modal);
+		app.appendChild(mask);
+
+		function close() {
+			document.removeEventListener('keydown', onEsc);
+			mask.remove();
+		}
+		function onEsc(e) {
+			if (e.key === 'Escape') {close();}
+		}
+		mask.addEventListener('mousedown', (e) => {downOnMask = e.target === mask;});
+		mask.addEventListener('click', (e) => {if (e.target === mask && downOnMask) {close();}});
+		document.addEventListener('keydown', onEsc);
+	}
+
+	// 渲染规则列表（含启用开关 / 编辑 / 删除）
+	function renderHighlightRuleList(list) {
+		list.innerHTML = '';
+		if (state.highlightRules.length === 0) {
+			list.appendChild(el('div', 'empty-tip', t('暂无规则，点击下方「新增规则」', 'No rules yet, click "New Rule" below')));
+			return;
+		}
+		state.highlightRules.forEach((rule) => {
+			const item = el('div', 'hl-item');
+			const chk = el('input');
+			chk.type = 'checkbox';
+			chk.checked = rule.enabled;
+			chk.title = t('启用/停用', 'Enable / disable');
+			chk.onchange = () => {
+				rule.enabled = chk.checked;
+				postHighlightRules();
+				renderLog();
+			};
+			item.appendChild(chk);
+			const swatch = el('span', 'hl-swatch');
+			swatch.style.background = rule.color;
+			swatch.title = rule.color;
+			item.appendChild(swatch);
+			const label = el('span', 'hl-name', rule.name || rule.pattern);
+			label.title = (rule.isRegex ? t('正则', 'Regex') : t('文本', 'Text')) + ': ' + rule.pattern;
+			label.onclick = () => openHighlightRuleEditor(rule, () => renderHighlightRuleList(list));
+			item.appendChild(label);
+			const btnEdit = el('button', 'secondary', '✎');
+			btnEdit.title = t('编辑', 'Edit');
+			btnEdit.onclick = () => openHighlightRuleEditor(rule, () => renderHighlightRuleList(list));
+			item.appendChild(btnEdit);
+			const btnDel = el('button', 'secondary danger', '×');
+			btnDel.title = t('删除', 'Delete');
+			btnDel.onclick = () => {
+				state.highlightRules = state.highlightRules.filter((r) => r !== rule);
+				postHighlightRules();
+				renderLog();
+				renderHighlightRuleList(list);
+			};
+			item.appendChild(btnDel);
+			list.appendChild(item);
+		});
+	}
+
+	// 新增/编辑规则弹窗；rule 为 null 表示新增
+	function openHighlightRuleEditor(rule, onSaved) {
+		const isNew = !rule;
+		const editing = isNew
+			? { id: '', name: '', pattern: '', isRegex: false, matchCase: false, color: '#ffd60a', enabled: true }
+			: { ...rule };
+
+		const mask = el('div', 'modal-mask');
+		const modal = el('div', 'modal');
+		modal.style.width = 'min(440px, 92vw)';
+		let downOnMask = false;
+
+		modal.appendChild(el('div', 'modal-header', isNew ? t('新增高亮规则', 'New Highlight Rule') : t('编辑高亮规则', 'Edit Highlight Rule')));
+
+		const body = el('div', 'modal-body');
+		const rowName = el('div', 'form-row');
+		rowName.appendChild(el('label', '', t('名称', 'Name')));
+		const inpName = el('input');
+		inpName.type = 'text';
+		inpName.value = editing.name;
+		inpName.placeholder = t('可选，默认用匹配内容', 'Optional, defaults to pattern');
+		rowName.appendChild(inpName);
+		body.appendChild(rowName);
+
+		const rowPattern = el('div', 'form-row');
+		rowPattern.appendChild(el('label', '', t('匹配内容', 'Pattern')));
+		const inpPattern = el('input');
+		inpPattern.type = 'text';
+		inpPattern.value = editing.pattern;
+		inpPattern.placeholder = t('文本或正则，如 0x[0-9A-F]+', 'Text or regex, e.g. 0x[0-9A-F]+');
+		rowPattern.appendChild(inpPattern);
+		body.appendChild(rowPattern);
+
+		const rowOpts = el('div', 'form-row');
+		rowOpts.classList.add('hl-options');
+		const chkRegex = el('input');
+		chkRegex.type = 'checkbox';
+		chkRegex.checked = editing.isRegex;
+		rowOpts.appendChild(chkRegex);
+		rowOpts.appendChild(el('label', '', t('正则表达式', 'Regular expression')));
+		const chkCase = el('input');
+		chkCase.type = 'checkbox';
+		chkCase.checked = editing.matchCase;
+		rowOpts.appendChild(chkCase);
+		rowOpts.appendChild(el('label', '', t('区分大小写', 'Match case')));
+		body.appendChild(rowOpts);
+
+		const rowColor = el('div', 'form-row');
+		rowColor.appendChild(el('label', '', t('高亮颜色', 'Highlight color')));
+		const colorPicker = new ColorPicker({ value: editing.color, onChange: (v) => {editing.color = v;} });
+		rowColor.appendChild(colorPicker.el);
+		body.appendChild(rowColor);
+		modal.appendChild(body);
+
+		const footer = el('div', 'modal-footer');
+		const btnCancel = el('button', 'secondary', t('取消', 'Cancel'));
+		const btnSave = el('button', '', t('保存', 'Save'));
+		footer.appendChild(btnCancel);
+		footer.appendChild(btnSave);
+		modal.appendChild(footer);
+
+		mask.appendChild(modal);
+		app.appendChild(mask);
+
+		inpPattern.focus();
+
+		btnSave.onclick = () => {
+			const pattern = inpPattern.value.trim();
+			if (!pattern) {return;}
+			const saved = {
+				...editing,
+				id: editing.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+				name: inpName.value.trim() || pattern,
+				pattern,
+				isRegex: chkRegex.checked,
+				matchCase: chkCase.checked,
+				color: editing.color,
+			};
+			if (isNew) {
+				state.highlightRules.push(saved);
+			} else {
+				state.highlightRules = state.highlightRules.map((r) => (r.id === saved.id ? saved : r));
+			}
+			postHighlightRules();
+			renderLog();
+			close();
+			if (onSaved) {onSaved();}
+		};
+
+		function close() {
+			document.removeEventListener('keydown', onEsc);
+			mask.remove();
+		}
+		function onEsc(e) {
+			if (e.key === 'Escape') {close();}
+		}
+		mask.addEventListener('mousedown', (e) => {downOnMask = e.target === mask;});
+		mask.addEventListener('click', (e) => {if (e.target === mask && downOnMask) {close();}});
+		document.addEventListener('keydown', onEsc);
+	}
+
 	// ---------------- 全局快捷键：Ctrl+F 呼出日志搜索 ----------------
 	// 用捕获阶段监听并 preventDefault，尽早拦截，避免 VS Code 内置查找框（编辑栏搜索框）同步弹出
 	document.addEventListener('keydown', (e) => {
@@ -1340,9 +2094,15 @@
 				updateGarbageUI();
 				break;
 			case 'logOptions':
-				state.logOptions = { showTimestamp: true, txMode: 'ascii', rxMode: 'ascii', ...state.logOptions, ...msg.config };
+				state.logOptions = { showTimestamp: true, showDir: true, txMode: 'ascii', rxMode: 'ascii', txColor: '#4fc1ff', rxColor: '#6ee7c8', fontSize: 13, ...state.logOptions, ...msg.config };
 				ensureRendered();
 				updateLogOptionsUI();
+				applyLogStyle();
+				break;
+			case 'highlightRules':
+				state.highlightRules = Array.isArray(msg.rules) ? msg.rules : [];
+				ensureRendered();
+				renderLog(); // 已有日志立即应用新规则高亮
 				break;
 			case 'quickCommands':
 				state.quickCommands = msg.commands || [];

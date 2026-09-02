@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { SerialManager, type GarbageDetectOptions } from '../serial/SerialManager.js';
 import { TemplateStore } from '../command/templateStore.js';
 import { buildCommand, buildCommandFromInput, bytesToHex, CommandBuildError } from '../command/commandBuilder.js';
-import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type LogOptions } from '../command/types.js';
+import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type LogOptions, type HighlightRule } from '../command/types.js';
 
 interface PanelMessage {
 	type: string;
@@ -79,6 +79,7 @@ export class SerialViewController {
 				this.post({ type: 'config', config: this.loadConfig() });
 				this.post({ type: 'garbageDetect', config: this.loadGarbageConfig() });
 				this.post({ type: 'logOptions', config: this.loadLogOptions() });
+				this.post({ type: 'highlightRules', rules: this.loadHighlightRules() });
 				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
 				this.post({ type: 'status', connected: this.serial.isOpen, path: this.serial.currentPath });
 				await this.refreshPorts();
@@ -269,12 +270,17 @@ export class SerialViewController {
 				break;
 
 			case 'updateLogOptions': {
-				const cfg = msg.config as LogOptions;
+				const cfg = msg.config as Partial<LogOptions>;
 				if (!cfg) {return;}
+				const cur = this.loadLogOptions();
 				this.saveLogOptions({
 					showTimestamp: cfg.showTimestamp !== false,
+					showDir: cfg.showDir !== false,
 					txMode: cfg.txMode === 'hex' ? 'hex' : 'ascii',
 					rxMode: cfg.rxMode === 'hex' ? 'hex' : 'ascii',
+					txColor: SerialViewController.isValidColor(cfg.txColor) ? cfg.txColor! : cur.txColor,
+					rxColor: SerialViewController.isValidColor(cfg.rxColor) ? cfg.rxColor! : cur.rxColor,
+					fontSize: SerialViewController.clampFontSize(cfg.fontSize, cur.fontSize),
 				});
 				break;
 			}
@@ -311,6 +317,25 @@ export class SerialViewController {
 				const id = msg.id as string;
 				this.saveQuickCommands(this.loadQuickCommands().filter((c) => c.id !== id));
 				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
+				break;
+			}
+
+			case 'saveHighlightRules': {
+				const rules = Array.isArray(msg.rules) ? msg.rules as HighlightRule[] : [];
+				this.saveHighlightRules(
+					rules
+						.filter((r) => r && typeof r === 'object' && typeof r.pattern === 'string' && r.pattern.length > 0)
+						.slice(0, 20)
+						.map((r) => ({
+							id: typeof r.id === 'string' ? r.id : '',
+							name: typeof r.name === 'string' ? r.name : r.pattern,
+							pattern: r.pattern,
+							isRegex: !!r.isRegex,
+							matchCase: !!r.matchCase,
+							color: SerialViewController.isValidColor(r.color) ? r.color : '#ffd60a',
+							enabled: r.enabled !== false,
+						}))
+				);
 				break;
 			}
 		}
@@ -366,9 +391,25 @@ export class SerialViewController {
 		const stored = this.context.globalState.get<Partial<LogOptions> | undefined>(SerialViewController.logOptionsKey);
 		return {
 			showTimestamp: stored?.showTimestamp !== false,
+			showDir: stored?.showDir !== false,
 			txMode: stored?.txMode === 'hex' ? 'hex' : 'ascii',
 			rxMode: stored?.rxMode === 'hex' ? 'hex' : 'ascii',
+			txColor: SerialViewController.isValidColor(stored?.txColor) ? stored!.txColor : '#4fc1ff',
+			rxColor: SerialViewController.isValidColor(stored?.rxColor) ? stored!.rxColor : '#6ee7c8',
+			fontSize: SerialViewController.clampFontSize(stored?.fontSize, 13),
 		};
+	}
+
+	/** 校验 #rrggbb 颜色字符串 */
+	private static isValidColor(v: unknown): v is string {
+		return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+	}
+
+	/** 字号限制在 10~24px 之间 */
+	private static clampFontSize(v: unknown, def: number): number {
+		const n = typeof v === 'number' ? v : Number(v);
+		if (!Number.isFinite(n)) {return def;}
+		return Math.min(24, Math.max(10, Math.round(n)));
 	}
 
 	private saveLogOptions(cfg: LogOptions): void {
@@ -379,6 +420,17 @@ export class SerialViewController {
 
 	private loadQuickCommands(): QuickCommand[] {
 		return this.context.globalState.get<QuickCommand[]>(SerialViewController.quickKey, []);
+	}
+
+	private static readonly highlightKey = 'serialCommander.highlightRules.v1';
+
+	private loadHighlightRules(): HighlightRule[] {
+		const rules = this.context.globalState.get<HighlightRule[]>(SerialViewController.highlightKey, []);
+		return rules.filter((r) => r && typeof r.pattern === 'string' && r.pattern.length > 0).slice(0, 20);
+	}
+
+	private saveHighlightRules(rules: HighlightRule[]): void {
+		void this.context.globalState.update(SerialViewController.highlightKey, rules);
 	}
 
 	private saveQuickCommands(cmds: QuickCommand[]): void {
