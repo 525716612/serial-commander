@@ -77,6 +77,21 @@
 	};
 	const post = (msg) => vscode.postMessage(msg);
 
+	// 临时提示（toast）：短暂显示后自动消失，type 控制配色（info/ok/warn）
+	let toastEl = null;
+	let toastTimer = null;
+	function showTip(text, type = 'info') {
+		if (!toastEl) {
+			toastEl = el('div', 'toast');
+			document.body.appendChild(toastEl);
+		}
+		toastEl.textContent = text;
+		toastEl.className = 'toast ' + type;
+		toastEl.style.display = 'block';
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => {toastEl.style.display = 'none';}, 1800);
+	}
+
 	// ---------------- 自定义下拉组件（替代原生 select，展开/收起带淡入+滑动动画） ----------------
 	// 原生 select 的选项列表由系统渲染，无法用 CSS/JS 控制展开动画，故自绘实现。
 	let openCustomSelect = null; // 当前展开的下拉（保证同时只开一个）
@@ -1514,6 +1529,31 @@
 		const btnClear = el('button', 'secondary', t('清空', 'Clear'));
 		btnClear.onclick = () => { state.logs = []; renderLog(); };
 		controls.appendChild(btnClear);
+		const btnSave = el('button', 'secondary', t('保存', 'Save'));
+		btnSave.onclick = () => {
+			const text = logsToText();
+			if (!text) {
+				showTip(t('暂无日志', 'No logs yet'), 'warn');
+				return;
+			}
+			post({ type: 'saveLog', text });
+		};
+		controls.appendChild(btnSave);
+		const btnCopy = el('button', 'secondary', t('复制', 'Copy'));
+		btnCopy.onclick = async () => {
+			const text = logsToText();
+			if (!text) {
+				showTip(t('暂无日志', 'No logs yet'), 'warn');
+				return;
+			}
+			try {
+				await navigator.clipboard.writeText(text);
+				showTip(t('已复制到剪贴板', 'Copied to clipboard'), 'ok');
+			} catch {
+				showTip(t('复制失败', 'Copy failed'), 'warn');
+			}
+		};
+		controls.appendChild(btnCopy);
 		body.appendChild(controls);
 
 		const logList = el('div', 'log-list');
@@ -1543,6 +1583,28 @@
 	function logText(l) {
 		const mode = l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode;
 		return mode === 'hex' ? l.hex : bytesToAscii(hexToBytes(l.hex));
+	}
+
+	// 生成当前视图下日志的纯文本（与界面显示一致）：过滤 + TX/RX 显示模式 + 时间戳/TX 标识 + 行合并
+	function logsToText() {
+		const lines = [];
+		let lastVisible = null;
+		for (const l of state.logs) {
+			if (state.logFilter !== 'all' && l.dir !== state.logFilter) {continue;}
+			if (lastVisible && shouldMerge(l, lastVisible)) {
+				// 合并行：hex 模式块间加空格分隔，ASCII 模式按原文连续拼接（与界面渲染一致）
+				const idx = lines.length - 1;
+				const mode = l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode;
+				lines[idx] += (mode === 'hex' ? ' ' : '') + logText(l);
+			} else {
+				let prefix = '';
+				if (state.logOptions.showTimestamp) {prefix += l.time + ' ';}
+				if (state.logOptions.showDir) {prefix += l.dir.toUpperCase() + ' ';}
+				lines.push(prefix + logText(l));
+			}
+			lastVisible = l;
+		}
+		return lines.join('\n');
 	}
 
 	// hex 末尾是否为行尾字节（\n / \r）：行尾之后的下一条数据应另起一行

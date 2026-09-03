@@ -253,6 +253,19 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .context-menu-item.danger { color: var(--danger); }
 .context-menu-item.danger:hover { background: rgba(241, 76, 76, 0.25); }
 
+/* ---------- 临时提示 toast ---------- */
+.toast {
+	position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+	z-index: 3000; display: none;
+	padding: 6px 14px; border-radius: 4px; font-size: 12px;
+	background: var(--vscode-editorWidget-background, #252526);
+	border: 1px solid var(--border); color: var(--fg);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+	white-space: nowrap; max-width: 80vw; overflow: hidden; text-overflow: ellipsis;
+}
+.toast.ok { border-color: var(--ok); color: var(--ok); }
+.toast.warn { border-color: var(--danger); color: var(--danger); }
+
 /* ---------- 日志搜索 ---------- */
 .search-bar {
 	position: fixed; top: 8px; right: 10px; z-index: 90;
@@ -299,7 +312,11 @@ input[type="checkbox"] { accent-color: var(--accent); }
 	background: var(--vscode-terminal-background, #1a1a1a);
 	border-radius: 4px; padding: 6px 8px;
 	display: flex; flex-direction: column; gap: 2px;
+	/* 日志文本允许选中复制 */
+	user-select: text; -webkit-user-select: text;
 }
+.log-list * { user-select: text; -webkit-user-select: text; }
+.log-list .search-hit { user-select: text; }
 .log-entry { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; line-height: 1.5; flex-shrink: 0; }
 .log-entry .time { color: var(--muted); flex-shrink: 0; }
 .log-entry .dir { flex-shrink: 0; font-weight: 700; width: 22px; }

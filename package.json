@@ -2,7 +2,7 @@
   "name": "serial-commander",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "publisher": "cxy",
   "icon": "media/extension-icon.png",
   "repository": {

@@ -4,6 +4,7 @@
 // 两者共享 SerialViewController 中的串口/模板/配置/消息处理逻辑。
 
 import * as vscode from 'vscode';
+import * as os from 'os';
 import { SerialManager, type GarbageDetectOptions } from '../serial/SerialManager.js';
 import { TemplateStore } from '../command/templateStore.js';
 import { buildCommand, buildCommandFromInput, bytesToHex, CommandBuildError } from '../command/commandBuilder.js';
@@ -268,6 +269,29 @@ export class SerialViewController {
 			case 'clearLog':
 				this.post({ type: 'logCleared' });
 				break;
+
+			case 'saveLog': {
+				const text = (msg.text as string) ?? '';
+				if (!text) {
+					void vscode.window.showWarningMessage(vscode.l10n.t('No logs to save'));
+					return;
+				}
+				const now = new Date();
+				const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+				const stamp =
+					`${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
+					`${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+				const baseUri = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
+				const uri = await vscode.window.showSaveDialog({
+					defaultUri: vscode.Uri.joinPath(baseUri, `serial-log-${stamp}.txt`),
+					filters: { 'Text': ['txt'], 'All files': ['*'] },
+					saveLabel: vscode.l10n.t('Save Log'),
+				});
+				if (!uri) {return;}
+				await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
+				void vscode.window.showInformationMessage(vscode.l10n.t('Log saved to: {0}', uri.fsPath));
+				break;
+			}
 
 			case 'updateLogOptions': {
 				const cfg = msg.config as Partial<LogOptions>;

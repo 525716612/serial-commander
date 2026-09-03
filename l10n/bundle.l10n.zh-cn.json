@@ -13,6 +13,9 @@
 	"Please enter HEX data to send": "请输入要发送的 HEX 数据",
 	"Invalid HEX data format": "HEX 数据格式错误",
 	"Failed to enumerate serial ports: {0}": "枚举串口失败: {0}",
+	"No logs to save": "没有可保存的日志",
+	"Save Log": "保存日志",
+	"Log saved to: {0}": "日志已保存到: {0}",
 	"Failed to handle panel message: {0}": "处理面板消息失败: {0}",
 	"Failed to handle editor panel message: {0}": "处理编辑器面板消息失败: {0}"
 }

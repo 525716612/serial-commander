@@ -4,6 +4,16 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.6] - 2026-09-03
+
+### Added
+
+- 日志区新增「保存」与「复制」按钮（位于「清空」旁）：「保存」弹出路径选择后把当前日志写入 .txt 文件；「复制」将当前日志文本复制到剪贴板
+
+### Changed
+
+- 日志文本允许鼠标选中复制（日志区显式开启文本选择）
+
 ## [0.2.5] - 2026-09-02
 
 ### Added
