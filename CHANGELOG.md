@@ -4,6 +4,12 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.7] - 2026-09-03
+
+### Changed
+
+- 添加 MIT LICENSE 与 package.json license 字段（消除 vsce 打包时缺少 LICENSE 的警告）
+
 ## [0.2.6] - 2026-09-03
 
 ### Added
