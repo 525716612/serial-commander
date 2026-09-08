@@ -4,6 +4,12 @@ All notable changes to the "serial-commander" extension will be documented in th
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.8] - 2026-09-08
+
+### Changed
+
+- 插件市场显示名改为英文「Serial Commander」（去除中文本地化 displayName）
+
 ## [0.2.7] - 2026-09-03
 
 ### Changed
