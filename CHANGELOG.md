@@ -1,8 +1,14 @@
 # Change Log
 
-All notable changes to the "serial-commander" extension will be documented in this file.
+All notable changes to the "serial-commander-pro" extension will be documented in this file.
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
+
+## [0.2.9] - 2026-09-08
+
+### Changed
+
+- 扩展 `name` 由 `serial-commander` 改为 `serial-commander-pro`（旧扩展在市场被删除后名称被占用，无法用原名重新上传）
 
 ## [0.2.8] - 2026-09-08
 

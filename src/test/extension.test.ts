@@ -27,8 +27,8 @@ suite('Serial Commander 冒烟测试', function () {
 	});
 
 	test('扩展已激活', async () => {
-		const ext = vscode.extensions.getExtension('serial-commander') ??
-			vscode.extensions.all.find((e) => e.packageJSON.name === 'serial-commander');
-		assert.ok(ext, '未找到已加载的 serial-commander 扩展');
+		const ext = vscode.extensions.getExtension('serial-commander-pro') ??
+			vscode.extensions.all.find((e) => e.packageJSON.name === 'serial-commander-pro');
+		assert.ok(ext, '未找到已加载的 serial-commander-pro 扩展');
 	});
 });

@@ -1,8 +1,8 @@
 {
-  "name": "serial-commander",
+  "name": "serial-commander-pro",
   "displayName": "Serial Commander",
   "description": "%description%",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "publisher": "cxy",
   "license": "MIT",
   "icon": "media/extension-icon.png",
