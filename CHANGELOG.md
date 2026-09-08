@@ -9,6 +9,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 
 - 扩展 `name` 由 `serial-commander` 改为 `serial-commander-pro`（旧扩展在市场被删除后名称被占用，无法用原名重新上传）
+- 扩展显示名改为 `Serial Commander Pro`（原显示名 `Serial Commander` 被市场占用残留）
 
 ## [0.2.8] - 2026-09-08
 
