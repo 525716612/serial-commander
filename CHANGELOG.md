@@ -4,6 +4,12 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.10] - 2026-09-08
+
+### Changed
+
+- 标签页标题改为走 `vscode.l10n` 本地化（不再硬编码中英文），中文界面显示「串口指挥官 Pro」
+
 ## [0.2.9] - 2026-09-08
 
 ### Changed

@@ -597,7 +597,7 @@ function getSerialHtml(context: vscode.ExtensionContext, webview: vscode.Webview
 	const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(media, 'main.js'));
 	const nonce = getNonce();
 	const isZh = vscode.env.language.toLowerCase().startsWith('zh');
-	const docTitle = isZh ? '串口指挥官' : 'Serial Commander';
+	const docTitle = vscode.l10n.t('Serial Commander Pro');
 	const htmlLang = isZh ? 'zh-CN' : 'en';
 
 	return /* html */ `<!DOCTYPE html>

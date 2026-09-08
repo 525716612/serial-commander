@@ -1,5 +1,6 @@
 {
 	"Serial Commander": "串口指挥官",
+	"Serial Commander Pro": "串口指挥官 Pro",
 	"Failed to open panel: {0}": "打开面板失败: {0}",
 	"Failed to open in editor: {0}": "在编辑器区打开失败: {0}",
 	"Serial error: {0}": "串口错误: {0}",
