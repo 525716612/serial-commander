@@ -1701,11 +1701,18 @@
 		state.searchTotal = term ? globalMatch : 0;
 		updateSearchCount();
 		if (term) {
-			// 定位到当前高亮匹配（程序滚动不改变自动滚动状态）；仅用户主动跳转或仍处于底部跟随状态时执行
-			const active = list.querySelector('.search-hit.active');
-			if (active && (jumpToActive || state.autoScroll)) {
-				programScroll(() => {active.scrollIntoView({ block: 'center' });});
+			if (jumpToActive) {
+				// 用户主动跳转（输入新词/导航/选项切换）：始终定位到当前高亮匹配
+				const active = list.querySelector('.search-hit.active');
+				if (active) {
+					programScroll(() => {active.scrollIntoView({ block: 'center' });});
+				} else if (state.autoScroll) {
+					programScroll(() => {list.scrollTop = list.scrollHeight;});
+				} else {
+					programScroll(() => {list.scrollTop = prevScrollTop;});
+				}
 			} else if (state.autoScroll) {
+				// 新日志自动到达且自动滚动开启：跟随底部，不锁定在匹配项
 				programScroll(() => {list.scrollTop = list.scrollHeight;});
 			} else {
 				// 未启用自动滚动时保留用户浏览位置，避免搜索重建导致跳动

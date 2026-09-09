@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "exportedAt": "2026-09-08T08:34:33.675197+00:00",
+  "templates": [
+    {
+      "id": "mti2lquk-x3bsd6",
+      "name": "TestCommand",
+      "description": "MTK Debug Command",
+      "header": "{len:1:hi3:frame}{0x9:lo5}",
+      "payload": "",
+      "params": [],
+      "checksum": {
+        "algorithm": "sum8-neg",
+        "startOffset": 0,
+        "endOffset": -1,
+        "byteOrder": "big"
+      }
+    },
+    {
+      "id": "mtid05mv-q9e1j3",
+      "name": "ExtTestCommand",
+      "description": "MTK Debug ExtCommand",
+      "header": "{len:1:hi3=7}{0x09:lo5}{len:1:frame}",
+      "payload": "",
+      "params": [],
+      "checksum": {
+        "algorithm": "sum8-neg",
+        "startOffset": 0,
+        "endOffset": -1,
+        "byteOrder": "big"
+      }
+    }
+  ],
+  "quickCommands": [
+    {
+      "id": "mtibzd5mqzl3",
+      "name": "pause",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "50"
+    },
+    {
+      "id": "mtjve6au5dsw",
+      "name": "Key Menu",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "73"
+    },
+    {
+      "id": "mtjveqxwlv2t",
+      "name": "Key Source",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "75"
+    },
+    {
+      "id": "mtjvfmk7ukxa",
+      "name": "Key Power",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "76"
+    },
+    {
+      "id": "mtjvg30bgqiv",
+      "name": "Key Left",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "72"
+    },
+    {
+      "id": "mtjvgh539gex",
+      "name": "Key Right",
+      "templateId": "mti2lquk-x3bsd6",
+      "payload": "74"
+    }
+  ]
+}

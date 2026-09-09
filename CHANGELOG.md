@@ -4,6 +4,12 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.11] - 2026-09-09
+
+### Fixed
+
+- 搜索日志时开启自动滚动，新日志到达不再锁死在匹配项，滚动跟随底部与开关状态保持一致
+
 ## [0.2.10] - 2026-09-08
 
 ### Changed
