@@ -4,6 +4,13 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.13] - 2026-09-30
+
+### Fixed
+
+- 串口侧异常退出（如 USB 拔出、驱动报错）时桥接进程统一收尾，不再永久挂住，扩展能正常收到断开通知
+- 校验位/停止位查表结果确认为数字后再写入脚本，非法配置不会把非数字内容插进脚本
+
 ## [0.2.12] - 2026-09-30
 
 ### Added
