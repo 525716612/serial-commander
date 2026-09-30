@@ -4,6 +4,17 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.12] - 2026-09-30
+
+### Added
+
+- WSL 环境下可直接使用 Windows 串口：扩展经 interop 自行调起 `powershell.exe` 内嵌的 Win32 桥接进程，串口字节走 `127.0.0.1` 回到扩展，无需任何外部工具或脚本
+- 端口列表在 WSL 下一并列出 Windows 侧 COM 口；串口被其他程序独占时给出可执行的提示
+
+### Fixed
+
+- WSL 内 `udev` 枚举恒为空导致端口下拉框为空、无法连接
+
 ## [0.2.11] - 2026-09-09
 
 ### Fixed

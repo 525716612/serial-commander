@@ -1,8 +1,8 @@
 // 串口管理器：封装 serialport，负责端口枚举、连接与数据收发
 
 import type { PortInfo } from '@serialport/bindings-interface';
-import type { SerialPort } from 'serialport';
 import type { SerialConfig } from '../command/types.js';
+import { BridgePort, listWindowsPorts, shouldUseBridge, type PortTransport } from './WslBridge.js';
 
 /**
  * 延迟加载 serialport 原生模块。
@@ -86,7 +86,8 @@ export class GarbageDetector {
 }
 
 export class SerialManager {
-	private port: SerialPort | null = null;
+	/** 当前传输：WSL 环境下是桥接串口，其余情况是原生 serialport */
+	private port: PortTransport | null = null;
 
 	onData: SerialDataHandler = () => {};
 	onError: SerialErrorHandler = () => {};
@@ -109,9 +110,15 @@ export class SerialManager {
 		return this.port?.path ?? '';
 	}
 
+	/**
+	 * 枚举可用端口。
+	 * WSL 内 sysfs 残缺导致 udev 不可用、原生枚举恒为空，故同时取 Windows 侧 COM 口合并返回。
+	 */
 	async listPorts(): Promise<PortInfo[]> {
 		const SerialPort = await loadSerialPort();
-		return SerialPort.list();
+		const [native, win] = await Promise.all([SerialPort.list(), listWindowsPorts()]);
+		const seen = new Set(native.map((p) => p.path));
+		return [...native, ...win.filter((p) => !seen.has(p.path))];
 	}
 
 	async open(config: SerialConfig): Promise<void> {
@@ -119,6 +126,43 @@ export class SerialManager {
 		if (this.port?.isOpen) {
 			await this.close();
 		}
+		if (await shouldUseBridge(config.port)) {
+			await this.openBridge(config);
+		} else {
+			await this.openNative(config);
+		}
+	}
+
+	/** 收到新数据时交给乱码检测，超阈值则回调 */
+	private feedData(data: Buffer): void {
+		this.onData(data);
+		if (this.garbageDetector && this.garbageDetector.feed(data)) {
+			this.setGarbageDetection(null);
+			this.onGarbageDetected();
+		}
+	}
+
+	/** 断开统一处理：清空状态并通知外部 */
+	private handleDisconnect(): void {
+		this.port = null;
+		this.setGarbageDetection(null);
+		this.onClose();
+	}
+
+	/** WSL 环境：经 Windows 侧桥接进程打开 COM 口 */
+	private async openBridge(config: SerialConfig): Promise<void> {
+		const port = new BridgePort(config);
+		port.onData = (data) => this.feedData(data);
+		port.onError = (err) => this.onError(err);
+		port.onClose = () => this.handleDisconnect();
+
+		await port.openPort();
+		if (!port.isOpen) {throw new Error(`打开串口 ${config.port} 失败`);}
+		this.port = port;
+	}
+
+	/** 常规环境：直接用 serialport 打开设备节点 */
+	private async openNative(config: SerialConfig): Promise<void> {
 		const SerialPort = await loadSerialPort();
 		const port = new SerialPort(
 			{
@@ -145,19 +189,9 @@ export class SerialManager {
 		});
 
 		this.port = port;
-		port.on('data', (data: Buffer) => {
-			this.onData(data);
-			if (this.garbageDetector && this.garbageDetector.feed(data)) {
-				this.setGarbageDetection(null);
-				this.onGarbageDetected();
-			}
-		});
+		port.on('data', (data: Buffer) => this.feedData(data));
 		port.on('error', (err: Error) => this.onError(err));
-		port.on('close', () => {
-			this.port = null;
-			this.setGarbageDetection(null);
-			this.onClose();
-		});
+		port.on('close', () => this.handleDisconnect());
 	}
 
 	async close(): Promise<void> {
