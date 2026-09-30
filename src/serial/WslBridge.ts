@@ -237,6 +237,14 @@ public static class SerialBridge
         catch (Exception)
         {
         }
+        finally
+        {
+            // 串口侧任何退出路径都要连带收尾：否则 NetToSerial 会一直阻塞在 ns.Read，
+            // Run 的 t2.Join 永不返回，桥接进程挂住且扩展收不到断开通知
+            running = false;
+            SetCommMask(handle, 0);
+            try { ns.Close(); } catch { }
+        }
     }
 
     static void NetToSerial(NetworkStream ns)
@@ -398,8 +406,12 @@ export class BridgePort implements PortTransport {
 		this.path = config.port;
 		this.baudRate = config.baudRate;
 		this.dataBits = config.dataBits;
-		this.parity = PARITY_MAP[config.parity] ?? 0;
-		this.stopBits = STOP_MAP[String(config.stopBits)] ?? 0;
+		// 配置来自 webview 消息、无运行时类型约束：查表会顺着原型链，
+		// `constructor` 之类会取到函数，必须确认是数字才能插进脚本
+		const parity = PARITY_MAP[config.parity];
+		const stop = STOP_MAP[String(config.stopBits)];
+		this.parity = typeof parity === 'number' ? parity : 0;
+		this.stopBits = typeof stop === 'number' ? stop : 0;
 	}
 
 	get isOpen(): boolean {
