@@ -8,7 +8,7 @@ import * as os from 'os';
 import { SerialManager, type GarbageDetectOptions } from '../serial/SerialManager.js';
 import { TemplateStore } from '../command/templateStore.js';
 import { buildCommand, buildCommandFromInput, bytesToHex, CommandBuildError } from '../command/commandBuilder.js';
-import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type LogOptions, type HighlightRule } from '../command/types.js';
+import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type RawSendMode, type LogOptions, type HighlightRule } from '../command/types.js';
 
 interface PanelMessage {
 	type: string;
@@ -249,12 +249,24 @@ export class SerialViewController {
 			}
 
 			case 'rawSend': {
-				const hex = (msg.hex as string) ?? '';
+				// mode: 'hex' = 按 HEX 解析（缺省，兼容旧消息）；'text' = 按 UTF-8 文本编码发送
+				const mode: RawSendMode = msg.mode === 'text' ? 'text' : 'hex';
 				try {
-					const bytes = bytesFromHexInput(hex);
-					if (bytes.length === 0) {
-						void vscode.window.showWarningMessage(vscode.l10n.t('Please enter HEX data to send'));
-						return;
+					let bytes: Uint8Array;
+					if (mode === 'text') {
+						const text = (msg.text as string) ?? '';
+						bytes = new TextEncoder().encode(text);
+						if (bytes.length === 0) {
+							void vscode.window.showWarningMessage(vscode.l10n.t('Please enter data to send'));
+							return;
+						}
+					} else {
+						const hex = (msg.hex as string) ?? '';
+						bytes = bytesFromHexInput(hex);
+						if (bytes.length === 0) {
+							void vscode.window.showWarningMessage(vscode.l10n.t('Please enter HEX data to send'));
+							return;
+						}
 					}
 					this.serial.send(bytes);
 					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
@@ -313,13 +325,16 @@ export class SerialViewController {
 				const templateId = (msg.templateId as string) ?? '';
 				const payload = (msg.payload as string) ?? '';
 				const name = (msg.name as string) || 'Quick';
+				// 仅文本模式显式记录 mode；hex 缺省（兼容旧数据）
+				const mode: RawSendMode | undefined = msg.mode === 'text' ? 'text' : undefined;
 				const cmds = this.loadQuickCommands();
-				if (!cmds.some((c) => c.templateId === templateId && c.payload === payload)) {
+				if (!cmds.some((c) => c.templateId === templateId && c.payload === payload && (c.mode ?? 'hex') === mode)) {
 					cmds.push({
 						id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
 						name,
 						templateId,
 						payload,
+						...(mode ? { mode } : {}),
 					});
 					this.saveQuickCommands(cmds);
 				}
@@ -342,7 +357,13 @@ export class SerialViewController {
 				const templateId = (msg.templateId as string) ?? '';
 				const payload = (msg.payload as string) ?? '';
 				if (!id) {return;}
-				const cmds = this.loadQuickCommands().map((c) => (c.id === id ? { ...c, templateId, payload } : c));
+				// mode 显式给出时才覆盖，避免把旧数据的缺省 hex 写死
+				const mode: RawSendMode | undefined = msg.mode === 'text' ? 'text' : msg.mode === 'hex' ? 'hex' : undefined;
+				const cmds = this.loadQuickCommands().map((c) =>
+					c.id === id
+						? { ...c, templateId, payload, ...(mode ? { mode } : {}) }
+						: c
+				);
 				this.saveQuickCommands(cmds);
 				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
 				break;

@@ -204,6 +204,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 }
 /* 输入框：空间充足时占满剩余，窄宽度下（侧边栏）换行独占整行 */
 .raw-send-row .send-input { flex: 1 1 200px; min-width: 0; font-family: Consolas, "Courier New", monospace; }
+/* 原始发送 HEX/文本 切换：紧凑固定宽，不随内容撑大 */
+.raw-send-row .raw-mode-select { min-width: 64px; flex-shrink: 0; }
 /* 操作按钮组：与输入框整体换行，不被拆散 */
 .raw-send-row .btn-group { display: inline-flex; gap: 8px; flex-shrink: 0; }
 

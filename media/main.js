@@ -18,6 +18,7 @@
 		connectedPath: '',
 		templates: [],
 		sendMode: 'raw', // raw | 命令包 id
+		rawSendMode: 'hex', // 原始发送编码：hex | text
 		sendInput: '',
 		algorithmLabels: {},
 		searchOpen: false,
@@ -795,16 +796,15 @@
 	// 发送行：切换发送目标时只更新占位提示与按钮组，不重建界面
 	function updateSendRow() {
 		const input = document.getElementById('sendInput');
-		if (input) {
-			input.placeholder = state.sendMode === 'raw'
-				? t('原始数据发送（HEX，如 AA 55 01 02）', 'Raw data send (HEX, e.g. AA 55 01 02)')
-				: t('输入载荷 HEX（如 01 02 {len:2}），发送时自动附加包头与校验和（包尾）', 'Payload HEX (e.g. 01 02 {len:2}); header and checksum (tail) appended on send');
-		}
+		if (input) {input.placeholder = sendPlaceholder();}
+		// HEX/文本切换仅在原始发送时显示
+		const rawModeSel = getSelect('rawModeSel');
+		if (rawModeSel) {rawModeSel.el.style.display = state.sendMode === 'raw' ? '' : 'none';}
 		const group = document.getElementById('sendBtnGroup');
 		if (!group) {return;}
 		group.innerHTML = '';
 		const btnSend = el('button', '', t('发送', 'Send'));
-		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput);
+		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput, state.rawSendMode);
 		const btnPin = el('button', 'secondary', t('＋固定', '＋Pin'));
 		btnPin.dataset.tip = t('将当前发送模式与内容固定为快捷按钮', 'Pin current send mode & content as a quick button');
 		btnPin.onclick = pinCurrent;
@@ -991,19 +991,25 @@
 			(v) => { state.sendMode = v; updateSendRow(); });
 		sendRow.appendChild(targetSel.el);
 
+		// 原始发送编码切换（仅原始发送时显示）：HEX 按十六进制字节解析，文本按 UTF-8 编码
+		const rawModeSel = makeSelect('rawModeSel', 'raw-mode-select',
+			[['hex', 'HEX'], ['text', t('文本', 'STR')]],
+			state.rawSendMode,
+			(v) => { state.rawSendMode = v; updateSendRow(); });
+		rawModeSel.el.style.display = state.sendMode === 'raw' ? '' : 'none';
+		sendRow.appendChild(rawModeSel.el);
+
 		const sendInput = el('input', 'send-input');
 		sendInput.id = 'sendInput';
 		sendInput.type = 'text';
 		sendInput.value = state.sendInput || '';
-		sendInput.placeholder = state.sendMode === 'raw'
-			? t('原始数据发送（HEX，如 AA 55 01 02）', 'Raw data send (HEX, e.g. AA 55 01 02)')
-			: t('输入载荷 HEX（如 01 02 {len:2}），发送时自动附加包头与校验和（包尾）', 'Payload HEX (e.g. 01 02 {len:2}); header and checksum (tail) appended on send');
+		sendInput.placeholder = sendPlaceholder();
 		sendInput.oninput = () => { state.sendInput = sendInput.value; };
-		sendInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') {sendCommand(state.sendMode, state.sendInput);} });
+		sendInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') {sendCommand(state.sendMode, state.sendInput, state.rawSendMode);} });
 		sendRow.appendChild(sendInput);
 
 		const btnSend = el('button', '', t('发送', 'Send'));
-		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput);
+		btnSend.onclick = () => sendCommand(state.sendMode, state.sendInput, state.rawSendMode);
 		const btnPin = el('button', 'secondary', t('＋固定', '＋Pin'));
 		btnPin.dataset.tip = t('将当前发送模式与内容固定为快捷按钮', 'Pin current send mode & content as a quick button');
 		btnPin.onclick = pinCurrent;
@@ -1067,7 +1073,7 @@
 		if (!text) {return;}
 		let defName;
 		if (state.sendMode === 'raw') {
-			defName = 'RAW ' + (text.length > 18 ? text.slice(0, 18) + '…' : text);
+			defName = (state.rawSendMode === 'text' ? 'TXT ' : 'RAW ') + (text.length > 18 ? text.slice(0, 18) + '…' : text);
 		} else {
 			const tpl = state.templates.find((t) => t.id === state.sendMode);
 			defName = (tpl ? tpl.name : t('命令包', 'Packet'));
@@ -1075,19 +1081,34 @@
 		}
 		// 弹出命名窗口，确认后固定；取消则不固定
 		promptInput(t('固定快捷命令', 'Pin Quick Command'), defName, false, (name) => {
-			post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name });
+			post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name, mode: state.rawSendMode });
 		});
 	}
 
-	// 通用发送：templateId 为空或 'raw' = 原始发送（附加行尾），否则为命令包打包发送
-	function sendCommand(templateId, payloadText) {
+	// 发送输入框占位提示：随发送目标与原始发送编码变化
+	function sendPlaceholder() {
+		if (state.sendMode === 'raw') {
+			return state.rawSendMode === 'text'
+				? t('原始数据发送（字符串，按 UTF-8 编码，如 AT+RST）', 'Raw data send (text, UTF-8 encoded, e.g. AT+RST)')
+				: t('原始数据发送（HEX，如 AA 55 01 02）', 'Raw data send (HEX, e.g. AA 55 01 02)');
+		}
+		return t('输入载荷 HEX（如 01 02 {len:2}），发送时自动附加包头与校验和（包尾）', 'Payload HEX (e.g. 01 02 {len:2}); header and checksum (tail) appended on send');
+	}
+
+	// 通用发送：templateId 为空或 'raw' = 原始发送（附加行尾，rawMode 指定 HEX/文本编码），否则为命令包打包发送
+	function sendCommand(templateId, payloadText, rawMode) {
 		const text = (payloadText || '').trim();
 		if (!templateId || templateId === 'raw') {
 			const nl = state.config.newline.replace(/\\r/g, '\r').replace(/\\n/g, '\n');
-			if (nl) {
-				post({ type: 'rawSend', hex: text + ' ' + [...nl].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ') });
+			if (rawMode === 'text') {
+				// 文本模式：内容按 UTF-8 编码发送（多字节字符由扩展侧 TextEncoder 处理）
+				post({ type: 'rawSend', mode: 'text', text: nl ? text + nl : text });
 			} else {
-				post({ type: 'rawSend', hex: text });
+				if (nl) {
+					post({ type: 'rawSend', mode: 'hex', hex: text + ' ' + [...nl].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ') });
+				} else {
+					post({ type: 'rawSend', mode: 'hex', hex: text });
+				}
 			}
 		} else {
 			// 命令包发送：自动附加包头与校验和（包尾）
@@ -1106,7 +1127,7 @@
 		for (const qc of state.quickCommands) {
 			const b = el('button', 'quick-btn');
 			b.appendChild(el('span', 'quick-label', qc.name));
-			b.onclick = () => sendCommand(qc.templateId, qc.payload);
+			b.onclick = () => sendCommand(qc.templateId, qc.payload, qc.mode);
 			b.oncontextmenu = (e) => {
 				e.preventDefault();
 				showContextMenu(e.clientX, e.clientY, [

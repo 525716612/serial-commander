@@ -7,6 +7,7 @@
 // 再由桥接把串口字节泵到 127.0.0.1，扩展本体连那个 TCP 端口即可。
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { connect, type Socket } from 'node:net';
 import type { PortInfo } from '@serialport/bindings-interface';
 
@@ -24,8 +25,9 @@ const COM_PORT_RE = /^COM\d+$/i;
  * 所以不能走 env；调用方已用白名单校验，此处不存在拼接风险。
  * 监听端口传 0 让系统分配，避免扩展与别的程序抢端口。
  */
-function buildBridgeScript(port: string, baud: number, dataBits: number, parity: number, stop: number): string {
+function buildBridgeScript(hostAddress: string, port: string, baud: number, dataBits: number, parity: number, stop: number): string {
 	return String.raw`$ErrorActionPreference = 'Stop'
+$BindAddress = '${hostAddress}'
 $Port = '${port}'
 $Baud = ${baud}
 $DataBits = ${dataBits}
@@ -115,7 +117,7 @@ public static class SerialBridge
     static volatile bool running = true;
     static ManualResetEvent accepted = new ManualResetEvent(false);
 
-    public static int Run(string port, int baud, int dataBits, int parity, int stopBits)
+	public static int Run(string hostAddress, string port, int baud, int dataBits, int parity, int stopBits)
     {
         string path = "\\\\.\\" + port;
         handle = CreateFile(path, GENERIC_READ | GENERIC_WRITE, 0, IntPtr.Zero,
@@ -157,7 +159,7 @@ public static class SerialBridge
         Console.WriteLine("BRIDGE-OPENED " + port + " " + baud);
         Console.Out.Flush();
 
-        TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+		TcpListener listener = new TcpListener(IPAddress.Parse(hostAddress), 0);
         listener.Start();
         int tcpPort = ((IPEndPoint)listener.LocalEndpoint).Port;
         Console.WriteLine("BRIDGE-LISTENING " + tcpPort);
@@ -272,7 +274,7 @@ public static class SerialBridge
 '@
 
 Add-Type -TypeDefinition $src -Language CSharp
-[void][SerialBridge]::Run($Port, $Baud, $DataBits, $Parity, $Stop)
+[void][SerialBridge]::Run($BindAddress, $Port, $Baud, $DataBits, $Parity, $Stop)
 `;
 }
 
@@ -285,6 +287,20 @@ export interface PortTransport {
 }
 
 let interopProbe: Promise<boolean> | undefined;
+
+async function getBridgeHostAddress(): Promise<string> {
+	const release = await readFile('/proc/sys/kernel/osrelease', 'utf8').catch(() => '');
+	if (!/microsoft.*wsl2/i.test(release)) {return '127.0.0.1';}
+
+	const routes = await readFile('/proc/net/route', 'utf8').catch(() => '');
+	for (const line of routes.split(/\r?\n/).slice(1)) {
+		const [, destination, gateway, flags] = line.trim().split(/\s+/);
+		if (destination !== '00000000' || !gateway || gateway === '00000000' || !(Number.parseInt(flags, 16) & 1)) {continue;}
+		const octets = gateway.match(/../g);
+		if (octets?.length === 4) {return octets.reverse().map((octet) => Number.parseInt(octet, 16)).join('.');}
+	}
+	throw new Error('无法检测 WSL2 默认网关，无法连接 Windows 串口桥接');
+}
 
 /** 当前 Linux 进程能否执行 Windows 的 powershell.exe（仅 WSL 具备该能力） */
 export function isWindowsInteropAvailable(): Promise<boolean> {
@@ -429,7 +445,8 @@ export class BridgePort implements PortTransport {
 			throw new Error(`无效的数据位：${this.dataBits}`);
 		}
 
-		const script = buildBridgeScript(this.path, this.baudRate, this.dataBits, this.parity, this.stopBits);
+		const hostAddress = await getBridgeHostAddress();
+		const script = buildBridgeScript(hostAddress, this.path, this.baudRate, this.dataBits, this.parity, this.stopBits);
 		const encoded = Buffer.from(script, 'utf16le').toString('base64');
 		const child = spawn(PS, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
 			stdio: ['ignore', 'pipe', 'pipe'],
@@ -443,7 +460,7 @@ export class BridgePort implements PortTransport {
 
 		try {
 			const tcpPort = await this.awaitListening(child);
-			await this.connectSocket(tcpPort);
+			await this.connectSocket(hostAddress, tcpPort);
 		} catch (e) {
 			this.stopProcess();
 			const detail = cleanStderr(stderr);
@@ -499,9 +516,9 @@ export class BridgePort implements PortTransport {
 		});
 	}
 
-	private connectSocket(tcpPort: number): Promise<void> {
+	private connectSocket(hostAddress: string, tcpPort: number): Promise<void> {
 		return new Promise((resolve, reject) => {
-			const socket = connect({ host: '127.0.0.1', port: tcpPort });
+			const socket = connect({ host: hostAddress, port: tcpPort });
 			this.socket = socket;
 			let settled = false;
 

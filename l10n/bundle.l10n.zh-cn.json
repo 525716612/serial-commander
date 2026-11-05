@@ -12,6 +12,7 @@
 	"Successfully imported {0} command(s)": "成功导入 {0} 条命令配置",
 	"Successfully imported {0} quick command(s)": "成功导入 {0} 条快捷命令",
 	"Please enter HEX data to send": "请输入要发送的 HEX 数据",
+	"Please enter data to send": "请输入要发送的数据",
 	"Invalid HEX data format": "HEX 数据格式错误",
 	"Failed to enumerate serial ports: {0}": "枚举串口失败: {0}",
 	"No logs to save": "没有可保存的日志",

@@ -4,6 +4,18 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.15] - 2026-11-05
+
+### Fixed
+
+- 修复 WSL2 下 Windows 串口桥接仍连接 `127.0.0.1` 导致无法打开 COM 口的问题
+
+## [0.2.14] - 2026-10-14
+
+### Added
+
+- 原始发送支持 **HEX / 文本** 双模式：发送栏新增编码切换下拉，文本模式按 UTF-8 编码发送字符串（如 `AT+RST`），不再受「HEX 长度必须为偶数」限制；快捷按钮固定各自的编码模式（TXT 前缀标识文本模式，持久化保存）
+
 ## [0.2.13] - 2026-09-30
 
 ### Fixed

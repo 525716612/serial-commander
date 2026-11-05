@@ -13,6 +13,7 @@ VS Code 串口调试工具：支持串口收发、自定义命令模板（包头
 ## 功能特性
 
 - **串口通信**：枚举端口、选择波特率/数据位/停止位/校验位，实时 HEX 收发与日志显示
+- **原始发送双模式**：原始发送支持 **HEX**（十六进制字节）与 **文本**（UTF-8 字符串，如 `AT+RST`）两种编码，发送栏下拉切换；快捷按钮固定各自的编码模式
 - **自定义命令模板**：
   - 自定义**包头**（HEX 字面量），**包尾即校验和**（按算法自动计算附加）
   - **载荷模板**支持参数占位符 `{参数名}`，中间内容可自定义填充
@@ -124,6 +125,7 @@ A serial port debugging tool for VS Code: serial I/O, custom command templates (
 ## Features
 
 - **Serial communication**: enumerate ports, select baud rate / data bits / stop bits / parity, real-time HEX transmit/receive with logging
+- **Raw send dual mode**: raw send supports **HEX** (hex bytes) and **Text** (UTF-8 string, e.g. `AT+RST`) encodings, switchable via a dropdown in the send bar; quick buttons pin their own encoding
 - **Custom command templates**:
   - Custom **header** (HEX literals), **trailing checksum** (auto-computed and appended per algorithm)
   - **Payload template** with parameter placeholders `{paramName}` and customizable filler content

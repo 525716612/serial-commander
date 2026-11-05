@@ -87,7 +87,12 @@ export interface QuickCommand {
 	templateId: string;
 	/** 载荷文本（原始 hex 或命令包输入载荷） */
 	payload: string;
+	/** 原始发送编码：hex | text（仅 templateId 为 raw 时有效；缺省 hex，兼容旧数据） */
+	mode?: RawSendMode;
 }
+
+/** 原始发送的输入编码：hex = 按十六进制字节解析；text = 按 UTF-8 文本编码 */
+export type RawSendMode = 'hex' | 'text';
 
 /** 日志高亮规则：匹配日志内容并用指定颜色高亮 */
 export interface HighlightRule {
