@@ -4,6 +4,13 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.16] - 2026-11-05
+
+### Fixed
+
+- 原始文本发送保留首尾空白，修复 HEX 快捷命令重复固定，以及命令包快捷项误带发送模式的问题
+- 改进 WSL2 旧内核与不同网络模式下的串口桥接地址检测和回退
+
 ## [0.2.15] - 2026-11-05
 
 ### Fixed

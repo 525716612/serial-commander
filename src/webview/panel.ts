@@ -325,8 +325,8 @@ export class SerialViewController {
 				const templateId = (msg.templateId as string) ?? '';
 				const payload = (msg.payload as string) ?? '';
 				const name = (msg.name as string) || 'Quick';
-				// 仅文本模式显式记录 mode；hex 缺省（兼容旧数据）
-				const mode: RawSendMode | undefined = msg.mode === 'text' ? 'text' : undefined;
+				const isRaw = !templateId || templateId === 'raw';
+				const mode: RawSendMode = isRaw && msg.mode === 'text' ? 'text' : 'hex';
 				const cmds = this.loadQuickCommands();
 				if (!cmds.some((c) => c.templateId === templateId && c.payload === payload && (c.mode ?? 'hex') === mode)) {
 					cmds.push({
@@ -334,7 +334,7 @@ export class SerialViewController {
 						name,
 						templateId,
 						payload,
-						...(mode ? { mode } : {}),
+						...(isRaw && mode === 'text' ? { mode } : {}),
 					});
 					this.saveQuickCommands(cmds);
 				}
@@ -357,13 +357,14 @@ export class SerialViewController {
 				const templateId = (msg.templateId as string) ?? '';
 				const payload = (msg.payload as string) ?? '';
 				if (!id) {return;}
-				// mode 显式给出时才覆盖，避免把旧数据的缺省 hex 写死
-				const mode: RawSendMode | undefined = msg.mode === 'text' ? 'text' : msg.mode === 'hex' ? 'hex' : undefined;
-				const cmds = this.loadQuickCommands().map((c) =>
-					c.id === id
-						? { ...c, templateId, payload, ...(mode ? { mode } : {}) }
-						: c
-				);
+				const isRaw = !templateId || templateId === 'raw';
+				const cmds = this.loadQuickCommands().map((c) => {
+					if (c.id !== id) {return c;}
+					const updated = { ...c, templateId, payload };
+					if (!isRaw || msg.mode === 'hex') {delete updated.mode;}
+					else if (msg.mode === 'text') {updated.mode = 'text';}
+					return updated;
+				});
 				this.saveQuickCommands(cmds);
 				this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
 				break;
@@ -475,7 +476,12 @@ export class SerialViewController {
 	private static readonly quickKey = 'serialCommander.quickCommands.v1';
 
 	private loadQuickCommands(): QuickCommand[] {
-		return this.context.globalState.get<QuickCommand[]>(SerialViewController.quickKey, []);
+		return this.context.globalState.get<QuickCommand[]>(SerialViewController.quickKey, []).map((command) => {
+			if (!command.templateId || command.templateId === 'raw' || command.mode === undefined) {return command;}
+			const normalized = { ...command };
+			delete normalized.mode;
+			return normalized;
+		});
 	}
 
 	private static readonly highlightKey = 'serialCommander.highlightRules.v1';

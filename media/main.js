@@ -1069,19 +1069,23 @@
 
 	// 固定当前发送内容为快捷按钮（模块级，供发送行局部更新复用）
 	function pinCurrent() {
-		const text = (state.sendInput || '').trim();
-		if (!text) {return;}
+		const templateId = state.sendMode;
+		const isRaw = !templateId || templateId === 'raw';
+		const mode = isRaw ? state.rawSendMode : undefined;
+		const input = state.sendInput ?? '';
+		const text = isRaw && mode === 'text' ? input : input.trim();
+		if (!text && !(isRaw && mode === 'text')) {return;}
 		let defName;
-		if (state.sendMode === 'raw') {
-			defName = (state.rawSendMode === 'text' ? 'TXT ' : 'RAW ') + (text.length > 18 ? text.slice(0, 18) + '…' : text);
+		if (isRaw) {
+			defName = (mode === 'text' ? 'TXT ' : 'RAW ') + (text.length > 18 ? text.slice(0, 18) + '…' : text);
 		} else {
-			const tpl = state.templates.find((t) => t.id === state.sendMode);
+			const tpl = state.templates.find((t) => t.id === templateId);
 			defName = (tpl ? tpl.name : t('命令包', 'Packet'));
 			if (text) {defName += ' · ' + (text.length > 12 ? text.slice(0, 12) + '…' : text);}
 		}
 		// 弹出命名窗口，确认后固定；取消则不固定
 		promptInput(t('固定快捷命令', 'Pin Quick Command'), defName, false, (name) => {
-			post({ type: 'addQuickCommand', templateId: state.sendMode, payload: text, name, mode: state.rawSendMode });
+			post({ type: 'addQuickCommand', templateId, payload: text, name, ...(isRaw ? { mode } : {}) });
 		});
 	}
 
@@ -1097,13 +1101,14 @@
 
 	// 通用发送：templateId 为空或 'raw' = 原始发送（附加行尾，rawMode 指定 HEX/文本编码），否则为命令包打包发送
 	function sendCommand(templateId, payloadText, rawMode) {
-		const text = (payloadText || '').trim();
+		const raw = payloadText ?? '';
 		if (!templateId || templateId === 'raw') {
 			const nl = state.config.newline.replace(/\\r/g, '\r').replace(/\\n/g, '\n');
 			if (rawMode === 'text') {
 				// 文本模式：内容按 UTF-8 编码发送（多字节字符由扩展侧 TextEncoder 处理）
-				post({ type: 'rawSend', mode: 'text', text: nl ? text + nl : text });
+				post({ type: 'rawSend', mode: 'text', text: raw ? raw + nl : nl });
 			} else {
+				const text = raw.trim();
 				if (nl) {
 					post({ type: 'rawSend', mode: 'hex', hex: text + ' ' + [...nl].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ') });
 				} else {
@@ -1112,7 +1117,7 @@
 			}
 		} else {
 			// 命令包发送：自动附加包头与校验和（包尾）
-			post({ type: 'sendPayload', templateId, payloadText: text });
+			post({ type: 'sendPayload', templateId, payloadText: raw.trim() });
 		}
 	}
 
@@ -1224,9 +1229,11 @@
 		btnCancel.onclick = close;
 		const btnSave = el('button', '', t('保存', 'Save'));
 		btnSave.onclick = () => {
-			const payload = input.value.trim();
+			const isRaw = tplId === 'raw';
+			const isRawText = isRaw && qc.mode === 'text';
+			const payload = isRawText ? input.value : input.value.trim();
 			if (payload) {
-				post({ type: 'updateQuickCommand', id: qc.id, templateId: tplId, payload });
+				post({ type: 'updateQuickCommand', id: qc.id, templateId: tplId, payload, ...(isRaw ? { mode: isRawText ? 'text' : 'hex' } : {}) });
 			}
 			close();
 		};

@@ -4,7 +4,7 @@
 // 于是 serialport 的 Linux 枚举恒返回空表、也没有任何 /dev/tty* 可用。
 // 唯一可行的路子是借 WSL 的 interop 调起 Windows 侧的 powershell.exe：
 // 枚举走 .NET 的 GetPortNames()，打开走内嵌的 Win32 桥接进程，
-// 再由桥接把串口字节泵到 127.0.0.1，扩展本体连那个 TCP 端口即可。
+// 再由桥接把串口字节泵到 WSL2 网关或 loopback 监听端口。
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -159,10 +159,31 @@ public static class SerialBridge
         Console.WriteLine("BRIDGE-OPENED " + port + " " + baud);
         Console.Out.Flush();
 
-		TcpListener listener = new TcpListener(IPAddress.Parse(hostAddress), 0);
-        listener.Start();
+		IPAddress bindAddress = IPAddress.Parse(hostAddress);
+		TcpListener listener = new TcpListener(bindAddress, 0);
+		try
+		{
+			listener.Start();
+		}
+		catch (SocketException)
+		{
+			if (bindAddress.Equals(IPAddress.Loopback)) { throw; }
+			try { listener.Stop(); } catch {}
+			bindAddress = IPAddress.Loopback;
+			listener = new TcpListener(bindAddress, 0);
+			listener.Start();
+		}
         int tcpPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-        Console.WriteLine("BRIDGE-LISTENING " + tcpPort);
+		TcpListener loopbackListener = null;
+		if (!bindAddress.Equals(IPAddress.Loopback))
+		{
+			loopbackListener = new TcpListener(IPAddress.Loopback, tcpPort);
+			try { loopbackListener.Start(); }
+			catch (SocketException) { loopbackListener = null; }
+		}
+		string listenMessage = "BRIDGE-LISTENING " + tcpPort + " " + ((IPEndPoint)listener.LocalEndpoint).Address;
+		if (loopbackListener != null) { listenMessage += " 127.0.0.1"; }
+		Console.WriteLine(listenMessage);
         Console.Out.Flush();
 
         Thread watchdog = new Thread(delegate()
@@ -178,13 +199,19 @@ public static class SerialBridge
         watchdog.Start();
 
         TcpClient client;
-        try
+		while (true)
         {
-            client = listener.AcceptTcpClient();
-        }
-        catch
-        {
-            return Fail(Marshal.GetLastWin32Error(), "AcceptTcpClient");
+			if (listener.Pending())
+			{
+				client = listener.AcceptTcpClient();
+				break;
+			}
+			if (loopbackListener != null && loopbackListener.Pending())
+			{
+				client = loopbackListener.AcceptTcpClient();
+				break;
+			}
+			Thread.Sleep(10);
         }
         accepted.Set();
 
@@ -206,6 +233,7 @@ public static class SerialBridge
 
         try { CloseHandle(handle); } catch {}
         try { listener.Stop(); } catch {}
+		try { if (loopbackListener != null) loopbackListener.Stop(); } catch {}
         try { client.Close(); } catch {}
         return 0;
     }
@@ -289,17 +317,33 @@ export interface PortTransport {
 let interopProbe: Promise<boolean> | undefined;
 
 async function getBridgeHostAddress(): Promise<string> {
-	const release = await readFile('/proc/sys/kernel/osrelease', 'utf8').catch(() => '');
-	if (!/microsoft.*wsl2/i.test(release)) {return '127.0.0.1';}
+	let release: string;
+	try {
+		release = await readFile('/proc/sys/kernel/osrelease', 'utf8');
+	} catch (e) {
+		throw new Error(`无法读取 WSL 内核版本：${e instanceof Error ? e.message : String(e)}`);
+	}
+	if (!/microsoft.*(?:standard|wsl2)/i.test(release)) {return '127.0.0.1';}
 
-	const routes = await readFile('/proc/net/route', 'utf8').catch(() => '');
+	let routes: string;
+	try {
+		routes = await readFile('/proc/net/route', 'utf8');
+	} catch (e) {
+		throw new Error(`无法读取 /proc/net/route：${e instanceof Error ? e.message : String(e)}`);
+	}
 	for (const line of routes.split(/\r?\n/).slice(1)) {
 		const [, destination, gateway, flags] = line.trim().split(/\s+/);
-		if (destination !== '00000000' || !gateway || gateway === '00000000' || !(Number.parseInt(flags, 16) & 1)) {continue;}
-		const octets = gateway.match(/../g);
-		if (octets?.length === 4) {return octets.reverse().map((octet) => Number.parseInt(octet, 16)).join('.');}
+		if (destination !== '00000000' || !flags || !/^[0-9a-f]+$/i.test(flags) || !(Number.parseInt(flags, 16) & 1)) {continue;}
+		if (gateway === '00000000') {return '127.0.0.1';}
+		const match = /^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(gateway ?? '');
+		if (!match) {throw new Error(`WSL2 默认网关格式无效：${gateway ?? ''}`);}
+		const octets = match.slice(1).map((octet) => Number.parseInt(octet, 16)).reverse();
+		if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+			throw new Error(`WSL2 默认网关数值无效：${gateway}`);
+		}
+		return octets.join('.');
 	}
-	throw new Error('无法检测 WSL2 默认网关，无法连接 Windows 串口桥接');
+	return '127.0.0.1';
 }
 
 /** 当前 Linux 进程能否执行 Windows 的 powershell.exe（仅 WSL 具备该能力） */
@@ -459,8 +503,17 @@ export class BridgePort implements PortTransport {
 		});
 
 		try {
-			const tcpPort = await this.awaitListening(child);
-			await this.connectSocket(hostAddress, tcpPort);
+			const endpoint = await this.awaitListening(child);
+			let lastError: Error | undefined;
+			for (const host of endpoint.hosts) {
+				try {
+					await this.connectSocket(host, endpoint.port);
+					return;
+				} catch (e) {
+					lastError = e instanceof Error ? e : new Error(String(e));
+				}
+			}
+			throw lastError ?? new Error('无法连接串口桥接监听地址');
 		} catch (e) {
 			this.stopProcess();
 			const detail = cleanStderr(stderr);
@@ -470,16 +523,18 @@ export class BridgePort implements PortTransport {
 		}
 	}
 
-	/** 读桥接进程 stdout，直到拿到 BRIDGE-LISTENING <port>，同时不漏掉 BRIDGE-ERROR */
-	private awaitListening(child: ChildProcess): Promise<number> {
+	/** 读取 BRIDGE-LISTENING 的端口和地址列表，同时捕获 BRIDGE-ERROR */
+	private awaitListening(child: ChildProcess): Promise<{ hosts: string[]; port: number }> {
 		return new Promise((resolve, reject) => {
 			let buf = '';
 			let settled = false;
-			const finish = (err?: Error, port?: number) => {
+			const finish = (err?: Error, endpoint?: { hosts: string[]; port: number }) => {
 				if (settled) {return;}
 				settled = true;
 				clearTimeout(timer);
-				if (err) {reject(err);} else {resolve(port ?? 0);}
+				if (err) {reject(err);}
+				else if (endpoint) {resolve(endpoint);}
+				else {reject(new Error('桥接进程未返回有效监听地址'));}
 			};
 			const timer = setTimeout(() => {
 				finish(new Error(`桥接进程 ${START_TIMEOUT_MS / 1000} 秒内未就绪`));
@@ -487,8 +542,12 @@ export class BridgePort implements PortTransport {
 
 			const handleLine = (line: string) => {
 				if (line.startsWith('BRIDGE-LISTENING ')) {
-					const port = Number.parseInt(line.slice('BRIDGE-LISTENING '.length).trim(), 10);
-					if (Number.isFinite(port) && port > 0) {finish(undefined, port);}
+					const [portText, ...hosts] = line.slice('BRIDGE-LISTENING '.length).trim().split(/\s+/);
+					const port = Number.parseInt(portText, 10);
+					const validHosts = hosts.filter((host) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host));
+					if (Number.isFinite(port) && port > 0 && validHosts.length > 0) {
+						finish(undefined, { hosts: validHosts, port });
+					}
 					return;
 				}
 				if (line.startsWith('BRIDGE-ERROR ')) {
@@ -524,12 +583,15 @@ export class BridgePort implements PortTransport {
 
 			socket.on('data', (data: Buffer) => this.onData(data));
 			socket.on('close', () => {
+				if (this.socket !== socket) {return;}
 				this.stopProcess();
 				this.notifyClosed();
 			});
 			socket.on('error', (err: Error) => {
 				if (!settled) {
 					settled = true;
+					if (this.socket === socket) {this.socket = null;}
+					socket.destroy();
 					reject(err);
 					return;
 				}
