@@ -2,7 +2,7 @@
   "name": "serial-commander-pro",
   "displayName": "Serial Commander Pro",
   "description": "%description%",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "publisher": "cxy",
   "license": "MIT",
   "icon": "media/extension-icon.png",

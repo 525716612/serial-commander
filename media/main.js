@@ -306,10 +306,15 @@
 		if (openCustomSelect) {openCustomSelect.positionList();}
 		if (openColorPicker) {openColorPicker.positionPanel();}
 	});
-	// 页面/日志滚动时收起展开的下拉（fixed 列表脱离文档流，需避免错位）
+	// 滚动收起：仅当滚动会影响下拉/颜色面板的视口位置时才收起——
+	// 即根滚动(document)或滚动容器是组件根节点的祖先(触发器随页移动)或组件内部滚动；
+	// 无关容器（如日志区自动滚动跟随）不移动触发器，忽略以免日志持续刷新时下拉刚展开就被误关
 	document.addEventListener('scroll', (e) => {
-		if (openCustomSelect && !openCustomSelect.list.contains(e.target)) {openCustomSelect.close();}
-		if (openColorPicker && !openColorPicker.panel.contains(e.target)) {openColorPicker.close();}
+		const target = e.target;
+		const affects = (root) =>
+			!(target instanceof Element) || target.contains(root) || root.contains(target);
+		if (openCustomSelect && !openCustomSelect.list.contains(target) && affects(openCustomSelect.el)) {openCustomSelect.close();}
+		if (openColorPicker && !openColorPicker.panel.contains(target) && affects(openColorPicker.el)) {openColorPicker.close();}
 	}, true);
 
 	// ---------------- 自定义颜色选择器（替代原生 input[type=color]） ----------------

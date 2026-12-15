@@ -4,6 +4,12 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.17] - 2026-12-15
+
+### Fixed
+
+- 修复日志持续刷新（自动滚动跟随）时下拉选择框刚展开就被误关闭的问题：滚动收起改为仅在会影响触发器位置时生效，日志区滚动不再干扰命令包下拉与颜色面板
+
 ## [0.2.16] - 2026-11-05
 
 ### Fixed
