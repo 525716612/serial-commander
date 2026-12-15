@@ -19,5 +19,6 @@
 	"Save Log": "保存日志",
 	"Log saved to: {0}": "日志已保存到: {0}",
 	"Failed to handle panel message: {0}": "处理面板消息失败: {0}",
-	"Failed to handle editor panel message: {0}": "处理编辑器面板消息失败: {0}"
+	"Failed to handle editor panel message: {0}": "处理编辑器面板消息失败: {0}",
+	"Serial port {0} disappeared from the system (device unplugged or channel taken over by another program). Disconnected automatically.": "串口 {0} 已从系统消失（设备被拔出或通道被其他程序抢占），已自动断开"
 }

@@ -267,6 +267,17 @@ input[type="checkbox"] { accent-color: var(--accent); }
 }
 .toast.ok { border-color: var(--ok); color: var(--ok); }
 .toast.warn { border-color: var(--danger); color: var(--danger); }
+.toast.error {
+	border-color: var(--danger); color: #fff;
+	background: #6e1d1d;
+}
+
+/* 渲染中断的兑底提示（界面看门狗会自动重建） */
+.render-error {
+	padding: 8px 12px; color: #f14c4c;
+	font-family: Consolas, "Courier New", monospace; font-size: 11px;
+	white-space: pre-wrap; word-break: break-all;
+}
 
 /* ---------- 日志搜索 ---------- */
 .search-bar {

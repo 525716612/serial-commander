@@ -94,6 +94,15 @@ export class SerialManager {
 	onClose: SerialCloseHandler = () => {};
 	onGarbageDetected: () => void = () => {};
 
+	/** 链路丢失回调：连接期间当前端口从系统枚举中消失（拔出/被其他程序抢占导致重新枚举）时触发 */
+	onLinkLost: (path: string) => void = () => {};
+
+	/** 链路看门狗定时器 */
+	private linkTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/** 本轮连接是否已上报过链路丢失（避免重复触发） */
+	private linkLostReported = false;
+
 	/** 乱码检测器（null 表示关闭） */
 	private garbageDetector: GarbageDetector | null = null;
 
@@ -131,6 +140,8 @@ export class SerialManager {
 		} else {
 			await this.openNative(config);
 		}
+		// 连接成功后启动链路看门狗：设备被拔出/被其他程序抢占（COM 口从系统消失）时自动上报
+		this.startLinkWatch();
 	}
 
 	/** 收到新数据时交给乱码检测，超阈值则回调 */
@@ -144,6 +155,7 @@ export class SerialManager {
 
 	/** 断开统一处理：清空状态并通知外部 */
 	private handleDisconnect(): void {
+		this.stopLinkWatch();
 		this.port = null;
 		this.setGarbageDetection(null);
 		this.onClose();
@@ -195,6 +207,7 @@ export class SerialManager {
 	}
 
 	async close(): Promise<void> {
+		this.stopLinkWatch();
 		if (!this.port) {return;}
 		const port = this.port;
 		this.port = null;
@@ -218,7 +231,46 @@ export class SerialManager {
 		});
 	}
 
+	/** 连接期间轮询系统枚举：当前口消失（拔出/被抢占重枚举）时回调 onLinkLost */
+	private startLinkWatch(intervalMs = 2000): void {
+		this.stopLinkWatch();
+		this.linkLostReported = false;
+		this.linkTimer = setInterval(() => { void this.checkLink(); }, intervalMs);
+	}
+
+	private stopLinkWatch(): void {
+		if (this.linkTimer) {
+			clearInterval(this.linkTimer);
+			this.linkTimer = null;
+		}
+	}
+
+	/** 看门狗单次检查。原生口只查系统枚举（无子进程）；桥接口（WSL 内原生枚举恒为空）走合并列表 */
+	private async checkLink(): Promise<void> {
+		const port = this.port;
+		if (!port?.isOpen || this.linkLostReported) {return;}
+		const path = port.path;
+		try {
+			const ports = (await shouldUseBridge(path)) ? await this.listPorts() : await this.listNativePorts();
+			if (this.linkLostReported || this.port !== port || !port.isOpen) {return;}
+			if (!ports.some((p) => p.path === path)) {
+				this.linkLostReported = true;
+				this.stopLinkWatch();
+				this.onLinkLost(path);
+			}
+		} catch {
+			// 枚举瞬时失败忽略，等下一轮
+		}
+	}
+
+	/** 仅原生枚举（不经 Windows 互操作补列表，避免周期性派生子进程） */
+	private async listNativePorts(): Promise<PortInfo[]> {
+		const SerialPort = await loadSerialPort();
+		return SerialPort.list();
+	}
+
 	dispose(): void {
+		this.stopLinkWatch();
 		if (this.port) {
 			void this.close();
 		}

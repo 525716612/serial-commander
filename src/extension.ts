@@ -1,13 +1,15 @@
 // The module 'vscode' contains the VS Code extensibility API
 // Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
-import { SerialViewProvider, createSerialEditorPanel, focusSearchInActiveView } from './webview/panel.js';
+import { SerialViewProvider, createSerialEditorPanel, focusSearchInActiveView, setDiagnosticLogger } from './webview/panel.js';
 
 let output: vscode.OutputChannel | undefined;
 
 // This method is called when your extension is activated
 export function activate(context: vscode.ExtensionContext) {
 	output = vscode.window.createOutputChannel('Serial Commander');
+	// webview 内脚本错误写入输出面板，便于诊断界面异常
+	setDiagnosticLogger((msg) => output?.appendLine(msg));
 	output.appendLine('[activate] Serial Commander 扩展已激活');
 	console.log('[Serial Commander] activated');
 

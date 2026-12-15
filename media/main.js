@@ -78,9 +78,11 @@
 	};
 	const post = (msg) => vscode.postMessage(msg);
 
-	// 临时提示（toast）：短暂显示后自动消失，type 控制配色（info/ok/warn）
+	// 临时提示（toast）：短暂显示后自动消失，type 控制配色（info/ok/warn/error）。
+	// 级别越高停留越久，但都会自动消失——扩展侧已废弃「一直挂着」的右下角弹窗，统一走这里
 	let toastEl = null;
 	let toastTimer = null;
+	const TOAST_MS = { info: 2000, ok: 2000, warn: 4000, error: 6000 };
 	function showTip(text, type = 'info') {
 		if (!toastEl) {
 			toastEl = el('div', 'toast');
@@ -90,7 +92,7 @@
 		toastEl.className = 'toast ' + type;
 		toastEl.style.display = 'block';
 		clearTimeout(toastTimer);
-		toastTimer = setTimeout(() => {toastEl.style.display = 'none';}, 1800);
+		toastTimer = setTimeout(() => {toastEl.style.display = 'none';}, TOAST_MS[type] || 2000);
 	}
 
 	// ---------------- 自定义下拉组件（替代原生 select，展开/收起带淡入+滑动动画） ----------------
@@ -717,9 +719,51 @@
 	let fullRendered = false;
 	function ensureRendered() {
 		if (fullRendered) {return;}
-		fullRendered = true;
-		render();
+		try {
+			render();
+			fullRendered = true;
+		} catch (e) {
+			// 渲染中断时不置位标记：下一条消息自动重试重建，避免界面残缺后只能重开面板
+			fullRendered = false;
+			console.error('[SerialCommander] render failed:', e);
+			showFatalHint(e);
+		}
 	}
+
+	// 渲染失败时在界面顶部显示红字提示（自愈失败的最后防线，便于诊断）
+	function showFatalHint(e) {
+		const old = document.getElementById('renderErrorHint');
+		if (old) {old.remove();}
+		const hint = el('div', 'render-error', t('界面渲染失败，正在自动重试：', 'UI render failed, retrying: ') + (e && e.message ? e.message : String(e)));
+		hint.id = 'renderErrorHint';
+		app.insertBefore(hint, app.firstChild);
+	}
+
+	// 界面看门狗：定期检查关键节点是否齐全，残缺（渲染中断/意外清空）时自动整体重建。
+	// 日志等数据都在 state 中，重建不丢内容；连续 2 次检查失败才动手，避免误伤
+	let unhealthyTicks = 0;
+	setInterval(() => {
+		if (!fullRendered) {return;}
+		const healthy = !!(
+			app.querySelector('.content')
+			&& document.getElementById('statusPath')
+			&& document.getElementById('portSel')
+			&& document.getElementById('connectBtn')
+			&& document.getElementById('logList')
+			&& document.getElementById('searchInput')
+		);
+		unhealthyTicks = healthy ? 0 : unhealthyTicks + 1;
+		if (unhealthyTicks >= 2) {
+			unhealthyTicks = 0;
+			console.warn('[SerialCommander] UI health check failed, rebuilding interface');
+			try {
+				render();
+			} catch (e) {
+				console.error('[SerialCommander] watchdog rebuild failed:', e);
+				showFatalHint(e);
+			}
+		}
+	}, 4000);
 
 	// 连接状态：只更新顶栏状态点/文字与连接按钮，不重建界面
 	function updateTopStatus() {
@@ -1699,11 +1743,40 @@
 		if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
 	}
 
+	// ---------------- 高频日志合批 ----------------
+	// 数据洪流（如通道被抢占后涌入乱码）时逐条插 DOM 会卡死界面：同一帧内的日志合并成一次追加
+	const pendingLogs = [];
+	let pendingLogRaf = 0;
+	function scheduleLogAppend(entry) {
+		pendingLogs.push(entry);
+		// 积压过多时直接全量重建，避免隐藏期间 rAF 不跑导致批次无限增长
+		if (pendingLogs.length > 300) {
+			renderLog();
+			return;
+		}
+		if (pendingLogRaf) {return;}
+		pendingLogRaf = requestAnimationFrame(() => {
+			pendingLogRaf = 0;
+			const batch = pendingLogs.splice(0, pendingLogs.length);
+			for (const l of batch) {appendLog(l);}
+		});
+	}
+
+	function cancelPendingLogAppend() {
+		pendingLogs.length = 0;
+		if (pendingLogRaf) {
+			cancelAnimationFrame(pendingLogRaf);
+			pendingLogRaf = 0;
+		}
+	}
+
 	// 全量重建日志列表。jumpToActive=true 表示用户主动跳转（导航/输入新词/选项切换），
 	// 此时即使已手动关闭自动滚动也要定位到当前匹配项；否则尊重 autoScroll，避免搜索把视图锁死在匹配项
 	function renderLog(jumpToActive = false) {
 		const list = document.getElementById('logList');
 		if (!list) {return;}
+		// 全量重建会包含 state.logs 里的所有日志，清掉待增量追加的批次防止重复
+		cancelPendingLogAppend();
 		const prevScrollTop = list.scrollTop;
 		list.innerHTML = '';
 		const visible = state.logs.filter((l) => state.logFilter === 'all' || l.dir === state.logFilter);
@@ -2346,6 +2419,25 @@
 	}, true); // 捕获阶段：任何点击都视为聚焦
 	reportFocused(document.hasFocus()); // 初始化时同步一次
 
+	// ---------------- 脚本错误上报（扩展侧输出面板诊断用） ----------------
+	// 同一错误 5 秒内只报一次，避免异常循环刷屏
+	let lastErrKey = '';
+	let lastErrAt = 0;
+	function reportScriptError(message) {
+		const now = Date.now();
+		if (message === lastErrKey && now - lastErrAt < 5000) {return;}
+		lastErrKey = message;
+		lastErrAt = now;
+		post({ type: 'scriptError', message });
+	}
+	window.addEventListener('error', (e) => {
+		reportScriptError(`script error: ${e.message || 'unknown'}${e.lineno ? ` @${e.lineno}` : ''}`);
+	});
+	window.addEventListener('unhandledrejection', (e) => {
+		const reason = e.reason;
+		reportScriptError(`unhandled rejection: ${reason && reason.message ? reason.message : String(reason)}`);
+	});
+
 	// ---------------- 消息处理 ----------------
 	window.addEventListener('message', (event) => {
 		const msg = event.data;
@@ -2411,15 +2503,20 @@
 				ensureRendered();
 				updateTopStatus();
 				break;
+			case 'toast':
+				// 扩展侧统一提示（自动消失）：level 控制 toast 配色与停留时长
+				showTip(String(msg.text || ''), String(msg.level || 'info'));
+				break;
 			case 'log': {
-				state.logs.push({ time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data });
+				const entry = { time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data };
+				state.logs.push(entry);
 				const trimmed = state.logs.length > 5000;
 				if (trimmed) {state.logs.splice(0, state.logs.length - 5000);}
 				// 仅搜索框打开且有关键词时才全量重建（用于高亮）；关闭搜索后一律增量追加，避免高频数据下全量重建列表
 				if (trimmed || (state.searchOpen && state.searchText.trim())) {
 					renderLog();
 				} else {
-					appendLog(state.logs[state.logs.length - 1]);
+					scheduleLogAppend(entry);
 				}
 				break;
 			}

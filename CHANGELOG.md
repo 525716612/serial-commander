@@ -4,6 +4,22 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.18] - 2026-12-15
+
+### Added
+
+- 串口连接期间每 2 秒轮询系统端口枚举（链路看门狗）：设备被拔出、或被其他程序抢占（如 I2C 工具占用复用口导致 COM 口重新枚举）而从系统消失时，自动断开并在界面 toast + 状态栏提示，不再停留在假连接状态
+
+### Changed
+
+- 所有错误/警告/成功提示改为自动消失：界面内 toast（按级别 2~6 秒）+ 状态栏消息（8 秒自动清除），替换原先一直挂在右下角的弹窗
+
+### Fixed
+
+- 界面自愈：首次渲染中断时自动重试重建；新增看门狗定期检查关键节点，界面残缺时自动整体重建（日志不丢失），无需重开面板
+- 高频接收数据合批渲染（每帧一次），数据洪流时不再逐条插 DOM 卡死界面
+- webview 脚本错误上报到输出面板（Serial Commander 通道），便于定位界面异常
+
 ## [0.2.17] - 2026-12-15
 
 ### Fixed

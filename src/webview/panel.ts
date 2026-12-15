@@ -10,6 +10,14 @@ import { TemplateStore } from '../command/templateStore.js';
 import { buildCommand, buildCommandFromInput, bytesToHex, CommandBuildError } from '../command/commandBuilder.js';
 import { newTemplate, getChecksumAlgorithmLabels, getParamTypeLabels, type CommandTemplate, type SerialConfig, type QuickCommand, type RawSendMode, type LogOptions, type HighlightRule } from '../command/types.js';
 
+// webview 侧脚本错误诊断输出（extension.ts 注入 OutputChannel 写入函数，避免循环依赖）
+let diagnostic: (msg: string) => void = (msg) => console.error('[Serial Commander]', msg);
+
+/** 注入诊断日志函数（extension.ts 的 log），webview 脚本错误将写入输出面板 */
+export function setDiagnosticLogger(fn: (msg: string) => void): void {
+	diagnostic = fn;
+}
+
 interface PanelMessage {
 	type: string;
 	[key: string]: unknown;
@@ -36,6 +44,17 @@ export class SerialViewController {
 		this.post({ type: 'openSearch' });
 	}
 
+	/**
+	 * 统一提示通道：全部走「会自动消失」的提示，不用 showErrorMessage/showWarningMessage——
+	 * 不带按钮的弹窗不会自动关闭，会一直挂在右下角。
+	 * webview 内 toast 按级别 2~6 秒自动隐藏；状态栏消息 8 秒后自动清除。
+	 */
+	notify(level: 'info' | 'ok' | 'warn' | 'error', text: string): void {
+		this.post({ type: 'toast', level, text });
+		const icon = level === 'error' ? '$(error)' : level === 'warn' ? '$(warning)' : level === 'ok' ? '$(check)' : '$(info)';
+		vscode.window.setStatusBarMessage(`${icon} ${text}`, 8000);
+	}
+
 	init(): void {
 		this.serial.dispose();
 		this.serial = new SerialManager();
@@ -43,15 +62,22 @@ export class SerialViewController {
 			this.post({ type: 'log', direction: 'rx', data: bytesToHex(data), time: new Date() });
 		};
 		this.serial.onError = (err) => {
-			void vscode.window.showErrorMessage(vscode.l10n.t('Serial error: {0}', err.message));
+			this.notify('error', vscode.l10n.t('Serial error: {0}', err.message));
 		};
 		this.serial.onClose = () => {
 			this.post({ type: 'status', connected: false });
 		};
+		// 链路丢失（设备拔出/被其他程序抢占导致 COM 口从系统消失）：自动断开并提示
+		this.serial.onLinkLost = (path) => {
+			void this.serial.close();
+			this.post({ type: 'status', connected: false });
+			this.notify('warn', vscode.l10n.t('Serial port {0} disappeared from the system (device unplugged or channel taken over by another program). Disconnected automatically.', path));
+		};
 		this.serial.onGarbageDetected = () => {
 			void this.serial.close();
 			this.post({ type: 'status', connected: false });
-			void vscode.window.showWarningMessage(
+			this.notify(
+				'warn',
 				vscode.l10n.t(
 					'Garbage data detected on serial port (printable character ratio too low). Connection closed automatically. Please check baud rate, data bits, stop bits and parity settings.'
 				)
@@ -69,6 +95,11 @@ export class SerialViewController {
 				// 同步 webview 聚焦状态到 when 上下文（参照终端 terminalFocus 机制），
 				// 使 ctrl+f 键绑定仅在焦点位于插件界面内时命中，避免误触发/拦截编辑器查找
 				void vscode.commands.executeCommand('setContext', 'serialCommander.focused', !!msg.focused);
+				break;
+
+			case 'scriptError':
+				// webview 内脚本错误：写入诊断日志（输出面板），便于定位界面异常
+				diagnostic(`webview script error: ${String(msg.message ?? 'unknown')}`);
 				break;
 
 			case 'init':
@@ -98,7 +129,7 @@ export class SerialViewController {
 					this.applyGarbageDetection();
 					this.post({ type: 'status', connected: true, path: config.port });
 				} catch (e) {
-					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+					this.notify('error', e instanceof Error ? e.message : String(e));
 				}
 				break;
 			}
@@ -113,7 +144,7 @@ export class SerialViewController {
 				const paramValues = (msg.paramValues ?? {}) as Record<string, string>;
 				const template = this.templates.getAll().find((t) => t.id === templateId);
 				if (!template) {
-					void vscode.window.showErrorMessage(vscode.l10n.t('Command template not found'));
+					this.notify('error', vscode.l10n.t('Command template not found'));
 					return;
 				}
 				try {
@@ -121,7 +152,7 @@ export class SerialViewController {
 					this.serial.send(bytes);
 					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
 				} catch (e) {
-					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+					this.notify('error', e instanceof Error ? e.message : String(e));
 				}
 				break;
 			}
@@ -132,19 +163,19 @@ export class SerialViewController {
 				const payloadText = (msg.payloadText as string) ?? '';
 				const template = this.templates.getAll().find((t) => t.id === templateId);
 				if (!template) {
-					void vscode.window.showErrorMessage(vscode.l10n.t('Command template not found'));
+					this.notify('error', vscode.l10n.t('Command template not found'));
 					return;
 				}
 				try {
 					const bytes = buildCommandFromInput(template, payloadText);
 					if (bytes.length === 0) {
-						void vscode.window.showWarningMessage(vscode.l10n.t('Nothing to send: header and payload are both empty'));
+						this.notify('warn', vscode.l10n.t('Nothing to send: header and payload are both empty'));
 						return;
 					}
 					this.serial.send(bytes);
 					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
 				} catch (e) {
-					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+					this.notify('error', e instanceof Error ? e.message : String(e));
 				}
 				break;
 			}
@@ -172,7 +203,7 @@ export class SerialViewController {
 					const saved = this.templates.save(t);
 					this.post({ type: 'templateSaved', template: saved });
 				} catch (e) {
-					void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+					this.notify('error', e instanceof Error ? e.message : String(e));
 				}
 				break;
 			}
@@ -192,9 +223,7 @@ export class SerialViewController {
 				try {
 					await this.templates.exportToFile(this.loadQuickCommands());
 				} catch (e) {
-					void vscode.window.showErrorMessage(
-						vscode.l10n.t('Export failed: {0}', e instanceof Error ? e.message : String(e))
-					);
+					this.notify('error', vscode.l10n.t('Export failed: {0}', e instanceof Error ? e.message : String(e)));
 				}
 				break;
 
@@ -216,14 +245,10 @@ export class SerialViewController {
 						}
 						this.saveQuickCommands([...map.values()]);
 						this.post({ type: 'quickCommands', commands: this.loadQuickCommands() });
-						void vscode.window.showInformationMessage(
-							vscode.l10n.t('Successfully imported {0} quick command(s)', result.quickCommands.length)
-						);
+						this.notify('ok', vscode.l10n.t('Successfully imported {0} quick command(s)', result.quickCommands.length));
 					}
 				} catch (e) {
-					void vscode.window.showErrorMessage(
-						vscode.l10n.t('Import failed: {0}', e instanceof Error ? e.message : String(e))
-					);
+					this.notify('error', vscode.l10n.t('Import failed: {0}', e instanceof Error ? e.message : String(e)));
 				}
 				break;
 
@@ -257,23 +282,21 @@ export class SerialViewController {
 						const text = (msg.text as string) ?? '';
 						bytes = new TextEncoder().encode(text);
 						if (bytes.length === 0) {
-							void vscode.window.showWarningMessage(vscode.l10n.t('Please enter data to send'));
+							this.notify('warn', vscode.l10n.t('Please enter data to send'));
 							return;
 						}
 					} else {
 						const hex = (msg.hex as string) ?? '';
 						bytes = bytesFromHexInput(hex);
 						if (bytes.length === 0) {
-							void vscode.window.showWarningMessage(vscode.l10n.t('Please enter HEX data to send'));
+							this.notify('warn', vscode.l10n.t('Please enter HEX data to send'));
 							return;
 						}
 					}
 					this.serial.send(bytes);
 					this.post({ type: 'log', direction: 'tx', data: bytesToHex(bytes), time: new Date() });
 				} catch (e) {
-					void vscode.window.showErrorMessage(
-						e instanceof CommandBuildError ? e.message : vscode.l10n.t('Invalid HEX data format')
-					);
+					this.notify('error', e instanceof CommandBuildError ? e.message : vscode.l10n.t('Invalid HEX data format'));
 				}
 				break;
 			}
@@ -285,7 +308,7 @@ export class SerialViewController {
 			case 'saveLog': {
 				const text = (msg.text as string) ?? '';
 				if (!text) {
-					void vscode.window.showWarningMessage(vscode.l10n.t('No logs to save'));
+					this.notify('warn', vscode.l10n.t('No logs to save'));
 					return;
 				}
 				const now = new Date();
@@ -301,7 +324,7 @@ export class SerialViewController {
 				});
 				if (!uri) {return;}
 				await vscode.workspace.fs.writeFile(uri, Buffer.from(text, 'utf8'));
-				void vscode.window.showInformationMessage(vscode.l10n.t('Log saved to: {0}', uri.fsPath));
+				this.notify('ok', vscode.l10n.t('Log saved to: {0}', uri.fsPath));
 				break;
 			}
 
@@ -406,9 +429,7 @@ export class SerialViewController {
 				ports: ports.map((p) => ({ path: p.path, manufacturer: p.manufacturer || '' })),
 			});
 		} catch (e) {
-			void vscode.window.showErrorMessage(
-				vscode.l10n.t('Failed to enumerate serial ports: {0}', e instanceof Error ? e.message : String(e))
-			);
+			this.notify('error', vscode.l10n.t('Failed to enumerate serial ports: {0}', e instanceof Error ? e.message : String(e)));
 		}
 	}
 
@@ -562,7 +583,8 @@ export class SerialViewProvider implements vscode.WebviewViewProvider {
 		webviewView.webview.onDidReceiveMessage((msg: PanelMessage) => {
 			this.controller?.handleMessage(msg).catch((e) => {
 				console.error('[Serial Commander] handle panel message failed:', msg?.type, e);
-				void vscode.window.showErrorMessage(
+				this.controller?.notify(
+					'error',
 					vscode.l10n.t('Failed to handle panel message: {0}', e instanceof Error ? e.message : String(e))
 				);
 			});
@@ -605,7 +627,8 @@ export function createSerialEditorPanel(context: vscode.ExtensionContext): vscod
 	panel.webview.onDidReceiveMessage((msg: PanelMessage) => {
 		controller.handleMessage(msg).catch((e) => {
 			console.error('[Serial Commander] handle editor panel message failed:', msg?.type, e);
-			void vscode.window.showErrorMessage(
+			controller.notify(
+				'error',
 				vscode.l10n.t('Failed to handle editor panel message: {0}', e instanceof Error ? e.message : String(e))
 			);
 		});
