@@ -4,6 +4,13 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.19] - 2026-12-21
+
+### Fixed
+
+- 乱码数据流量较大时批量淘汰旧日志，避免达到日志上限后每条新日志都触发完整重绘
+- 面板高度不足时保留日志区最小高度，避免被 flex 压缩至不可见
+
 ## [0.2.18] - 2026-12-15
 
 ### Added

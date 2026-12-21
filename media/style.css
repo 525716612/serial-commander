@@ -315,8 +315,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .log-controls .ctrl-group { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .log-controls label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 
-/* 日志区随面板高度弹性拉伸，占据剩余空间；高度不足时压缩并在内部滚动 */
-.log-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 日志区占据剩余空间；面板过矮时由外层内容区滚动，避免日志区被压扁 */
+.log-section { flex: 1; min-height: 180px; display: flex; flex-direction: column; }
 .log-section > .section-body { flex: 1; min-height: 0; }
 
 .log-list {

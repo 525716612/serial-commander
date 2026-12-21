@@ -2439,6 +2439,8 @@
 	});
 
 	// ---------------- 消息处理 ----------------
+	const MAX_LOG_ENTRIES = 5000;
+	const LOG_TRIM_BATCH = 500;
 	window.addEventListener('message', (event) => {
 		const msg = event.data;
 		switch (msg.type) {
@@ -2510,8 +2512,8 @@
 			case 'log': {
 				const entry = { time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data };
 				state.logs.push(entry);
-				const trimmed = state.logs.length > 5000;
-				if (trimmed) {state.logs.splice(0, state.logs.length - 5000);}
+				const trimmed = state.logs.length > MAX_LOG_ENTRIES + LOG_TRIM_BATCH;
+				if (trimmed) {state.logs.splice(0, state.logs.length - MAX_LOG_ENTRIES);}
 				// 仅搜索框打开且有关键词时才全量重建（用于高亮）；关闭搜索后一律增量追加，避免高频数据下全量重建列表
 				if (trimmed || (state.searchOpen && state.searchText.trim())) {
 					renderLog();
