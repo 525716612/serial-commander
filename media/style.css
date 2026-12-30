@@ -327,6 +327,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 	display: flex; flex-direction: column; gap: 2px;
 	/* 日志文本允许选中复制 */
 	user-select: text; -webkit-user-select: text;
+	/* 禁用浏览器滚动锚定：头部裁剪时由脚本按 scrollHeight 差补偿 scrollTop，避免双重补偿导致跳动 */
+	overflow-anchor: none;
 }
 .log-list * { user-select: text; -webkit-user-select: text; }
 .log-list .search-hit { user-select: text; }

@@ -1723,64 +1723,96 @@
 	}
 
 	// 增量追加单条日志（无搜索词时的高频路径），避免全量重建列表导致的卡顿。
-	// 自动滚动不在这里逐条触发（读 scrollHeight 会强制同步布局，满缓冲时极慢），统一由批次末尾滚动一次
+	// 自动滚动不在这里逐条触发（读 scrollHeight 会强制同步布局，满缓冲时极慢），统一由批次末尾滚动一次。
+	// 返回 false 表示记账与 DOM 失配，需要调用方全量重建（renderLog）
 	function appendLog(l) {
 		const list = document.getElementById('logList');
-		if (!list) {return;}
-		if (state.logFilter !== 'all' && l.dir !== state.logFilter) {return;}
+		if (!list) {return true;}
+		if (state.logFilter !== 'all' && l.dir !== state.logFilter) {return true;}
 		const emptyTip = list.querySelector('.empty-tip');
 		if (emptyTip) {emptyTip.remove();}
+		// DOM 与记账失配（异常路径清空/重建过列表）：交由调用方全量重建
+		const lastDomRow = list.lastElementChild;
+		const lastRec = renderedRows[renderedRows.length - 1];
+		if ((lastDomRow && !lastDomRow.classList.contains('log-entry')) || (lastRec ? lastRec.el !== lastDomRow : !!lastDomRow)) {
+			return false;
+		}
 		// 合并依据“上一次渲染的行所对应的日志”，与列表最后一行保持一致，避免跨方向内容串行
 		const prev = state.lastRenderedLog;
-		if (prev && shouldMerge(l, prev) && list.lastElementChild && list.lastElementChild.classList.contains('log-entry')) {
-			const payload = list.lastElementChild.querySelector('.payload');
+		if (prev && lastDomRow && shouldMerge(l, prev)) {
+			const payload = lastRec.payload;
+			const before = payload.childNodes.length;
+			const hasSep = (l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex';
 			appendPayload(payload, l, '', 0);
+			lastRec.entries.push({ log: l, count: payload.childNodes.length - before, hasSep });
 			state.lastRenderedLog = l;
-			const lastRow = renderedRows[renderedRows.length - 1];
-			if (lastRow) {lastRow.logs.push(l);}
-			return;
+			return true;
 		}
 		const r = createLogRow(l, '', 0);
 		list.appendChild(r.row);
-		renderedRows.push({ el: r.row, logs: [l] });
+		renderedRows.push({ el: r.row, payload: r.payload, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] });
 		state.lastRenderedLog = l;
+		return true;
 	}
 
-	// 已渲染视觉行的记账：与 #logList 中可见行一一对应，每行记录其包含的日志条目
-	// （相邻无换行数据会合并成一行）。满条目裁剪时据此定位要移除的头部行（滚动窗口）
-	const renderedRows = []; // [{ el, logs: [logEntry] }]
+	// 已渲染视觉行的记账：与 #logList 中可见行一一对应；
+	// entries 逐条记录日志及其追加到 payload 时产生的子节点数（相邻无换行数据会合并成一行，单行可含数千条）。
+	// 满条目裁剪时据此定位头部行，并只移除被丢弃条目的 DOM 节点（滚动窗口）
+	const renderedRows = []; // [{ el, payload, entries: [{ log, count, hasSep }] }]
 
 	// 头部裁剪：日志头部被丢弃 dropped 条后，同步移除列表头部对应的视觉行；
-	// 跨越裁剪边界的那个视觉行用剩余条目就地重绘。避免满条目时全量重建列表导致的周期性卡顿
+	// 跨裁剪边界的视觉行只移除被丢弃条目对应的子节点，不清空整行重绘（合并行可含数千条，重绘会退化回 O(N) 卡顿）。
+	// 返回 false 表示记账与 DOM 失配，需要调用方全量重建
 	function trimDroppedRows(dropped) {
 		const list = document.getElementById('logList');
-		if (!list || renderedRows.length === 0) {return;}
+		if (!list) {return true;}
+		if (renderedRows.length === 0) {return true;}
+		if (renderedRows[0].el !== list.firstElementChild) {return false;} // 首行失配
 		// 非 all 过滤时，被丢弃条目里可能有当前不可见的（没有对应 DOM 行）
 		const droppedVisible = state.logFilter === 'all' ? dropped : dropped.filter((l) => l.dir === state.logFilter);
-		if (droppedVisible.length === 0) {return;}
+		if (droppedVisible.length === 0) {return true;}
 		const droppedSet = new Set(droppedVisible);
 		const prevHeight = !state.autoScroll ? list.scrollHeight : 0;
-		while (renderedRows.length > 0) {
-			const rec = renderedRows[0];
-			const remaining = rec.logs.filter((l) => !droppedSet.has(l));
-			// 丢弃的是头部连续段：该行未被裁剪，后面更不会
-			if (remaining.length === rec.logs.length) {break;}
-			if (remaining.length === 0) {
-				rec.el.remove();
-				renderedRows.shift();
-				continue;
+		// 先统计头部需要整行移除的行数，一次性 splice（避免逐行 shift 的 O(n²)）；丢弃的是头部连续段，遇未裁剪行即止
+		let removeRows = 0;
+		let boundary = null;
+		for (let i = 0; i < renderedRows.length; i++) {
+			const rec = renderedRows[i];
+			let firstKept = 0;
+			for (; firstKept < rec.entries.length; firstKept++) {
+				if (!droppedSet.has(rec.entries[firstKept].log)) {break;}
 			}
-			const r = createLogRow(remaining[0], '', 0);
-			for (let i = 1; i < remaining.length; i++) {appendPayload(r.payload, remaining[i], '', 0);}
-			rec.el.replaceWith(r.row);
-			rec.el = r.row;
-			rec.logs = remaining;
+			if (firstKept === 0) {break;}
+			if (firstKept === rec.entries.length) {removeRows++; continue;}
+			boundary = { rec, firstKept };
 			break;
 		}
+		for (let i = 0; i < removeRows; i++) {renderedRows[i].el.remove();}
+		if (removeRows > 0) {renderedRows.splice(0, removeRows);}
+		if (boundary) {
+			const { rec, firstKept } = boundary;
+			let removeNodes = 0;
+			for (let i = 0; i < firstKept; i++) {removeNodes += rec.entries[i].count;}
+			const payload = rec.payload;
+			for (let i = 0; i < removeNodes; i++) {payload.removeChild(payload.firstChild);}
+			const first = rec.entries[firstKept];
+			// hex 模式下被合并条目带的前导分隔空格属于被移除的前缀，留在行首会多一个空格；
+			// 该节点已不在 DOM 中，同步从条目节点数里扣除，供后续再次裁剪时对齐
+			if (first.hasSep && payload.firstChild && payload.firstChild.nodeType === 3 && payload.firstChild.data === ' ') {
+				payload.removeChild(payload.firstChild);
+				first.count -= 1;
+			}
+			first.hasSep = false;
+			// 行头时间戳归属被丢弃的首条，改为剩余首条的时间
+			const timeEl = rec.el.querySelector('.time');
+			if (timeEl) {timeEl.textContent = first.log.time;}
+			rec.entries = rec.entries.slice(firstKept);
+		}
 		if (!state.autoScroll) {
-			// 未开启自动滚动时保持用户当前浏览内容不跳动
+			// 未开启自动滚动时保持用户当前浏览内容不跳动（.log-list 已禁用 overflow-anchor，补偿量确定）
 			programScroll(() => {list.scrollTop = Math.max(0, list.scrollTop - (prevHeight - list.scrollHeight));});
 		}
+		return true;
 	}
 
 	// ---------------- 高频日志合批 ----------------
@@ -1803,7 +1835,10 @@
 		}
 		if (pendingLogs.length === 0) {return;}
 		const batch = pendingLogs.splice(0, pendingLogs.length);
-		for (const l of batch) {appendLog(l);}
+		for (const l of batch) {
+			// 失配时全量重建：state.logs 已含整批条目，renderLog 后直接返回不会重复
+			if (!appendLog(l)) {renderLog(); return;}
+		}
 		autoScrollToBottom();
 	}
 
@@ -1818,7 +1853,9 @@
 		pendingLogRaf = requestAnimationFrame(() => {
 			pendingLogRaf = 0;
 			const batch = pendingLogs.splice(0, pendingLogs.length);
-			for (const l of batch) {appendLog(l);}
+			for (const l of batch) {
+				if (!appendLog(l)) {renderLog(); return;}
+			}
 			autoScrollToBottom();
 		});
 	}
@@ -1853,18 +1890,20 @@
 		}
 		let globalMatch = 0;
 		let lastVisible = null;
-		let lastPayload = null;
 		for (const l of visible) {
 			if (lastVisible && shouldMerge(l, lastVisible)) {
 				// 与上一视觉行合并（同方向且无换行结尾）：内容追加，不再重建行
-				globalMatch = appendPayload(lastPayload, l, term, globalMatch);
-				renderedRows[renderedRows.length - 1].logs.push(l);
+				const lastRec = renderedRows[renderedRows.length - 1];
+				const payload = lastRec.payload;
+				const before = payload.childNodes.length;
+				const hasSep = (l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex';
+				globalMatch = appendPayload(payload, l, term, globalMatch);
+				lastRec.entries.push({ log: l, count: payload.childNodes.length - before, hasSep });
 			} else {
 				const r = createLogRow(l, term, globalMatch);
 				globalMatch = r.match;
-				lastPayload = r.payload;
 				list.appendChild(r.row);
-				renderedRows.push({ el: r.row, logs: [l] });
+				renderedRows.push({ el: r.row, payload: r.payload, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] });
 			}
 			lastVisible = l;
 		}
@@ -2585,7 +2624,11 @@
 				if (state.searchOpen && state.searchText.trim()) {
 					renderLog();
 				} else {
-					if (dropped) {trimDroppedRows(dropped);}
+					// 裁剪时若发现记账与 DOM 失配（返回 false），全量重建兜底；entry 已在 state.logs 中，重建已含该条
+					if (dropped && !trimDroppedRows(dropped)) {
+						renderLog();
+						break;
+					}
 					scheduleLogAppend(entry);
 				}
 				break;

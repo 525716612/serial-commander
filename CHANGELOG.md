@@ -4,6 +4,14 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.21] - 2026-12-30
+
+### Fixed
+
+- 日志满上限裁剪改为逐条子节点移除：无换行连续流（相邻数据合并为同一视觉行、可达数千条）时跨边界裁剪不再整行重绘，消除满缓冲卡顿
+- 禁用日志区浏览器滚动锚定（`overflow-anchor: none`），避免手动滚动补偿与浏览器锚定叠加导致非自动滚动模式下视图跳动
+- 记账与 DOM 失配时兜底全量重建，防止裁剪错位；头部整行移除改用一次性 splice
+
 ## [0.2.20] - 2026-12-30
 
 ### Fixed
