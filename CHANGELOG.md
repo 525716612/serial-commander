@@ -4,6 +4,12 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.23] - 2026-12-30
+
+### Added
+
+- 日志接收性能探针：接收负载期间每 5 秒向输出面板（Serial Commander）输出一行汇总（消息数、消息滞后、处理/裁剪/批量/滚动耗时、帧间隔与慢帧数），用于定位满缓冲卡顿来源
+
 ## [0.2.22] - 2026-12-30
 
 ### Fixed

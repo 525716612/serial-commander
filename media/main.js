@@ -1880,8 +1880,10 @@
 	function autoScrollToBottom() {
 		const list = document.getElementById('logList');
 		if (!list || !state.autoScroll) {return;}
+		const tS = performance.now();
 		refreshRowEstMetrics(list);
 		programScroll(() => {list.scrollTop = list.scrollHeight;});
+		perfMax('maxScroll', performance.now() - tS);
 	}
 
 	// 立即刷出待追加批次：面板隐藏时 rAF 不跑导致队列增长，这里同步增量追加，不做全量重建
@@ -1893,15 +1895,18 @@
 		if (pendingLogs.length === 0) {return;}
 		const batch = pendingLogs.splice(0, pendingLogs.length);
 		refreshRowEstMetrics(document.getElementById('logList'));
+		const tB = performance.now();
 		for (const l of batch) {
 			// 失配时全量重建：state.logs 已含整批条目，renderLog 后直接返回不会重复
 			if (!appendLog(l)) {renderLog(); return;}
 		}
+		perfMax('maxBatch', performance.now() - tB);
 		autoScrollToBottom();
 	}
 
 	function scheduleLogAppend(entry) {
 		pendingLogs.push(entry);
+		perfMax('maxPending', pendingLogs.length);
 		// 积压过多（如面板隐藏时 rAF 不跑）直接刷出当前批次，避免队列无限增长；仍走增量追加
 		if (pendingLogs.length > 300) {
 			flushPendingLogs();
@@ -1912,9 +1917,11 @@
 			pendingLogRaf = 0;
 			const batch = pendingLogs.splice(0, pendingLogs.length);
 			refreshRowEstMetrics(document.getElementById('logList'));
+			const tB = performance.now();
 			for (const l of batch) {
 				if (!appendLog(l)) {renderLog(); return;}
 			}
+			perfMax('maxBatch', performance.now() - tB);
 			autoScrollToBottom();
 		});
 	}
@@ -2606,6 +2613,38 @@
 		reportScriptError(`unhandled rejection: ${reason && reason.message ? reason.message : String(reason)}`);
 	});
 
+	// ---------------- 性能探针 ----------------
+	// 定位卡顿来源：接收负载期间每 5 秒向扩展输出面板（Serial Commander）输出一行汇总。
+	// maxLag = webview 收到消息时刻 - 数据到达扩展宿主的时刻（含 IPC/消息队列积压）；maxHandle = 单条 log 消息处理耗时；
+	// maxTrim = 裁剪耗时；maxBatch = 每帧批量追加耗时；maxScroll = 自动滚动/强制布局耗时；
+	// maxFrameGap/slowFrames = rAF 帧间隔最大值与 >100ms 帧数（反映渲染/绘制是否被阻塞）
+	const perf = { msgs: 0, maxLag: 0, maxHandle: 0, maxTrim: 0, maxBatch: 0, maxScroll: 0, maxFrameGap: 0, slowFrames: 0, maxPending: 0, lastFrame: 0, lastReport: performance.now() };
+	function perfMax(key, v) {
+		if (v > perf[key]) {perf[key] = v;}
+	}
+	function perfTick(ts) {
+		const now = typeof ts === 'number' ? ts : performance.now();
+		if (perf.lastFrame && perf.msgs > 0) {
+			const gap = now - perf.lastFrame;
+			if (gap > perf.maxFrameGap) {perf.maxFrameGap = gap;}
+			if (gap > 100) {perf.slowFrames++;}
+		}
+		perf.lastFrame = now;
+		if (now - perf.lastReport >= 5000) {
+			if (perf.msgs > 0) {
+				const list = document.getElementById('logList');
+				post({
+					type: 'perfLog',
+					text: `msgs=${perf.msgs} maxLag=${perf.maxLag.toFixed(0)}ms maxHandle=${perf.maxHandle.toFixed(1)}ms maxTrim=${perf.maxTrim.toFixed(1)}ms maxBatch=${perf.maxBatch.toFixed(1)}ms maxScroll=${perf.maxScroll.toFixed(1)}ms maxFrameGap=${perf.maxFrameGap.toFixed(0)}ms slowFrames=${perf.slowFrames} maxPending=${perf.maxPending} rows=${list ? list.children.length : 0} logs=${state.logs.length}`,
+				});
+			}
+			perf.msgs = 0; perf.maxLag = 0; perf.maxHandle = 0; perf.maxTrim = 0; perf.maxBatch = 0; perf.maxScroll = 0; perf.maxFrameGap = 0; perf.slowFrames = 0; perf.maxPending = 0;
+			perf.lastReport = now;
+		}
+		requestAnimationFrame(perfTick);
+	}
+	requestAnimationFrame(perfTick);
+
 	// ---------------- 消息处理 ----------------
 	const MAX_LOG_ENTRIES = 5000;
 	const LOG_TRIM_BATCH = 500;
@@ -2678,7 +2717,11 @@
 				showTip(String(msg.text || ''), String(msg.level || 'info'));
 				break;
 			case 'log': {
-				const entry = { time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data };
+				const tH = performance.now();
+				const timeDate = new Date(msg.time);
+				perf.msgs++;
+				perfMax('maxLag', Math.max(0, tH - timeDate.getTime()));
+				const entry = { time: fmtTime(timeDate), dir: msg.direction, hex: msg.data };
 				state.logs.push(entry);
 				let dropped = null;
 				if (state.logs.length > MAX_LOG_ENTRIES + LOG_TRIM_BATCH) {
@@ -2687,15 +2730,24 @@
 				// 仅搜索框打开且有关键词时才全量重建（用于高亮）；
 				// 关闭搜索后一律增量处理：满条目时从列表头部移除旧行（滚动窗口），不做全量重建
 				if (state.searchOpen && state.searchText.trim()) {
+					const tT = performance.now();
 					renderLog();
+					perfMax('maxTrim', performance.now() - tT);
 				} else {
 					// 裁剪时若发现记账与 DOM 失配（返回 false），全量重建兜底；entry 已在 state.logs 中，重建已含该条
-					if (dropped && !trimDroppedRows(dropped)) {
-						renderLog();
-						break;
+					if (dropped) {
+						const tT = performance.now();
+						const ok = trimDroppedRows(dropped);
+						perfMax('maxTrim', performance.now() - tT);
+						if (!ok) {
+							renderLog();
+							perfMax('maxHandle', performance.now() - tH);
+							break;
+						}
 					}
 					scheduleLogAppend(entry);
 				}
+				perfMax('maxHandle', performance.now() - tH);
 				break;
 			}
 			case 'logCleared':
