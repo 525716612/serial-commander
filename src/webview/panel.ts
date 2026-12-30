@@ -102,11 +102,6 @@ export class SerialViewController {
 				diagnostic(`webview script error: ${String(msg.message ?? 'unknown')}`);
 				break;
 
-			case 'perfLog':
-				// webview 性能探针汇总（接收负载期间每 5 秒一行），写入输出面板供定位卡顿来源
-				diagnostic(`[perf] ${String(msg.text ?? '')}`);
-				break;
-
 			case 'init':
 				// 先下发轻量数据；端口枚举（首次需加载串口原生模块，较慢）最后执行，不阻塞界面初始化
 				this.post({ type: 'baudRates', rates: BAUD_RATES });

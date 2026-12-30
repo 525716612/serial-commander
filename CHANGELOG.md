@@ -4,6 +4,12 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.24] - 2026-12-30
+
+### Changed
+
+- 移除 0.2.23 的临时接收性能探针（诊断完成：满缓冲裁剪耗时 0.1~0.4ms，问题已由 0.2.22 优化解决），避免正常接收时周期性输出诊断信息
+
 ## [0.2.23] - 2026-12-30
 
 ### Added
