@@ -1722,7 +1722,8 @@
 		return { row, payload, match };
 	}
 
-	// 增量追加单条日志（无搜索词时的高频路径），避免全量重建列表导致的卡顿
+	// 增量追加单条日志（无搜索词时的高频路径），避免全量重建列表导致的卡顿。
+	// 自动滚动不在这里逐条触发（读 scrollHeight 会强制同步布局，满缓冲时极慢），统一由批次末尾滚动一次
 	function appendLog(l) {
 		const list = document.getElementById('logList');
 		if (!list) {return;}
@@ -1735,23 +1736,82 @@
 			const payload = list.lastElementChild.querySelector('.payload');
 			appendPayload(payload, l, '', 0);
 			state.lastRenderedLog = l;
-			if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
+			const lastRow = renderedRows[renderedRows.length - 1];
+			if (lastRow) {lastRow.logs.push(l);}
 			return;
 		}
-		list.appendChild(createLogRow(l, '', 0).row);
+		const r = createLogRow(l, '', 0);
+		list.appendChild(r.row);
+		renderedRows.push({ el: r.row, logs: [l] });
 		state.lastRenderedLog = l;
-		if (state.autoScroll) {programScroll(() => {list.scrollTop = list.scrollHeight;});}
+	}
+
+	// 已渲染视觉行的记账：与 #logList 中可见行一一对应，每行记录其包含的日志条目
+	// （相邻无换行数据会合并成一行）。满条目裁剪时据此定位要移除的头部行（滚动窗口）
+	const renderedRows = []; // [{ el, logs: [logEntry] }]
+
+	// 头部裁剪：日志头部被丢弃 dropped 条后，同步移除列表头部对应的视觉行；
+	// 跨越裁剪边界的那个视觉行用剩余条目就地重绘。避免满条目时全量重建列表导致的周期性卡顿
+	function trimDroppedRows(dropped) {
+		const list = document.getElementById('logList');
+		if (!list || renderedRows.length === 0) {return;}
+		// 非 all 过滤时，被丢弃条目里可能有当前不可见的（没有对应 DOM 行）
+		const droppedVisible = state.logFilter === 'all' ? dropped : dropped.filter((l) => l.dir === state.logFilter);
+		if (droppedVisible.length === 0) {return;}
+		const droppedSet = new Set(droppedVisible);
+		const prevHeight = !state.autoScroll ? list.scrollHeight : 0;
+		while (renderedRows.length > 0) {
+			const rec = renderedRows[0];
+			const remaining = rec.logs.filter((l) => !droppedSet.has(l));
+			// 丢弃的是头部连续段：该行未被裁剪，后面更不会
+			if (remaining.length === rec.logs.length) {break;}
+			if (remaining.length === 0) {
+				rec.el.remove();
+				renderedRows.shift();
+				continue;
+			}
+			const r = createLogRow(remaining[0], '', 0);
+			for (let i = 1; i < remaining.length; i++) {appendPayload(r.payload, remaining[i], '', 0);}
+			rec.el.replaceWith(r.row);
+			rec.el = r.row;
+			rec.logs = remaining;
+			break;
+		}
+		if (!state.autoScroll) {
+			// 未开启自动滚动时保持用户当前浏览内容不跳动
+			programScroll(() => {list.scrollTop = Math.max(0, list.scrollTop - (prevHeight - list.scrollHeight));});
+		}
 	}
 
 	// ---------------- 高频日志合批 ----------------
 	// 数据洪流（如通道被抢占后涌入乱码）时逐条插 DOM 会卡死界面：同一帧内的日志合并成一次追加
 	const pendingLogs = [];
 	let pendingLogRaf = 0;
+
+	// 自动滚动：每批末尾滚动一次（读 scrollHeight 会强制同步布局，逐条滚动在满缓冲时极慢）
+	function autoScrollToBottom() {
+		const list = document.getElementById('logList');
+		if (!list || !state.autoScroll) {return;}
+		programScroll(() => {list.scrollTop = list.scrollHeight;});
+	}
+
+	// 立即刷出待追加批次：面板隐藏时 rAF 不跑导致队列增长，这里同步增量追加，不做全量重建
+	function flushPendingLogs() {
+		if (pendingLogRaf) {
+			cancelAnimationFrame(pendingLogRaf);
+			pendingLogRaf = 0;
+		}
+		if (pendingLogs.length === 0) {return;}
+		const batch = pendingLogs.splice(0, pendingLogs.length);
+		for (const l of batch) {appendLog(l);}
+		autoScrollToBottom();
+	}
+
 	function scheduleLogAppend(entry) {
 		pendingLogs.push(entry);
-		// 积压过多时直接全量重建，避免隐藏期间 rAF 不跑导致批次无限增长
+		// 积压过多（如面板隐藏时 rAF 不跑）直接刷出当前批次，避免队列无限增长；仍走增量追加
 		if (pendingLogs.length > 300) {
-			renderLog();
+			flushPendingLogs();
 			return;
 		}
 		if (pendingLogRaf) {return;}
@@ -1759,6 +1819,7 @@
 			pendingLogRaf = 0;
 			const batch = pendingLogs.splice(0, pendingLogs.length);
 			for (const l of batch) {appendLog(l);}
+			autoScrollToBottom();
 		});
 	}
 
@@ -1779,6 +1840,7 @@
 		cancelPendingLogAppend();
 		const prevScrollTop = list.scrollTop;
 		list.innerHTML = '';
+		renderedRows.length = 0;
 		const visible = state.logs.filter((l) => state.logFilter === 'all' || l.dir === state.logFilter);
 		// 仅搜索框打开时应用高亮；关闭搜索后日志恢复原始显示
 		const term = state.searchOpen ? state.searchText.trim() : '';
@@ -1796,11 +1858,13 @@
 			if (lastVisible && shouldMerge(l, lastVisible)) {
 				// 与上一视觉行合并（同方向且无换行结尾）：内容追加，不再重建行
 				globalMatch = appendPayload(lastPayload, l, term, globalMatch);
+				renderedRows[renderedRows.length - 1].logs.push(l);
 			} else {
 				const r = createLogRow(l, term, globalMatch);
 				globalMatch = r.match;
 				lastPayload = r.payload;
 				list.appendChild(r.row);
+				renderedRows.push({ el: r.row, logs: [l] });
 			}
 			lastVisible = l;
 		}
@@ -2512,12 +2576,16 @@
 			case 'log': {
 				const entry = { time: fmtTime(new Date(msg.time)), dir: msg.direction, hex: msg.data };
 				state.logs.push(entry);
-				const trimmed = state.logs.length > MAX_LOG_ENTRIES + LOG_TRIM_BATCH;
-				if (trimmed) {state.logs.splice(0, state.logs.length - MAX_LOG_ENTRIES);}
-				// 仅搜索框打开且有关键词时才全量重建（用于高亮）；关闭搜索后一律增量追加，避免高频数据下全量重建列表
-				if (trimmed || (state.searchOpen && state.searchText.trim())) {
+				let dropped = null;
+				if (state.logs.length > MAX_LOG_ENTRIES + LOG_TRIM_BATCH) {
+					dropped = state.logs.splice(0, state.logs.length - MAX_LOG_ENTRIES);
+				}
+				// 仅搜索框打开且有关键词时才全量重建（用于高亮）；
+				// 关闭搜索后一律增量处理：满条目时从列表头部移除旧行（滚动窗口），不做全量重建
+				if (state.searchOpen && state.searchText.trim()) {
 					renderLog();
 				} else {
+					if (dropped) {trimDroppedRows(dropped);}
 					scheduleLogAppend(entry);
 				}
 				break;

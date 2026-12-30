@@ -4,6 +4,13 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.20] - 2026-12-30
+
+### Fixed
+
+- 日志达到 5000 条上限触发丢弃时不再全量重建列表，改为从列表头部增量移除旧行（滚动窗口），仅在跨裁剪边界的那一行用剩余条目重绘；自动滚动合并为每帧一次，消除满缓冲时的周期性卡顿
+- 面板隐藏时日志积压队列改为同步增量追加，不再触发全量重建
+
 ## [0.2.19] - 2026-12-21
 
 ### Fixed
