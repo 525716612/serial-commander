@@ -4,6 +4,13 @@ All notable changes to the "serial-commander-pro" extension will be documented i
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.2.22] - 2026-12-30
+
+### Fixed
+
+- 日志满上限后刷新/裁剪仍卡顿：日志行启用 `content-visibility: auto`，视口外行跳过排版与绘制（按字节数估算离屏行占位高度，面板宽度/字号变化时自动回填；隐藏时宽度为 0 不污染估算），滚动窗口裁剪不再触发整表重排
+- 单个视觉行增加 4096 字节合并上限：无换行连续流/乱码不再合并成巨型单行，避免头部裁剪时大文本块整体重排卡顿
+
 ## [0.2.21] - 2026-12-30
 
 ### Fixed

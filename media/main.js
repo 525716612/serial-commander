@@ -1722,6 +1722,51 @@
 		return { row, payload, match };
 	}
 
+	// 单个视觉行合并上限（按解码后的字节数）：
+	// 无换行连续流（二进制/乱码）会无限并进同一行，巨型文本块会让排版与头部裁剪代价失控，超限强制另起视觉行
+	const MAX_MERGED_BYTES = 4096;
+
+	// 条目解码后的字节数：bytesToHex 以空格分隔字节，hex 串长 = 3*字节数 - 1
+	function entryBytes(l) {
+		return Math.floor((l.hex.length + 2) / 3);
+	}
+
+	// content-visibility:auto 的行占位高度估算（contain-intrinsic-size）：离屏行按估算高度参与排版，
+	// 渲染过的行浏览器会用真实高度（auto）。CSS 默认值 21px 只适合单行，多行换行行需按字符数估算，
+	// 否则离屏高度被低估，滚回看时 scrollHeight 变化会导致视图跳动
+	let rowEst = null; // { width, fs, avail, charW, lineH }
+	function refreshRowEstMetrics(list) {
+		if (!list) {return;}
+		const width = list.clientWidth;
+		// 面板隐藏时宽度为 0，不能重算缓存（否则 avail 被压到下限、占位高度被放大数十倍）
+		if (width <= 0) {return;}
+		const fs = Number(state.logOptions.fontSize) || 13;
+		if (rowEst && rowEst.width === width && rowEst.fs === fs) {return;}
+		const charW = fs * 0.6; // 等宽字体字符宽约 0.6em
+		// 可用文本宽 = 容器宽 - 左右 padding 16 - 时间戳约 12 字符 - RX/TX 标识 22 - 两处 flex gap 16
+		const avail = Math.max(60, width - 16 - 22 - 12 * charW - 16);
+		rowEst = { width, fs, avail, charW, lineH: fs * 1.5 };
+		// 宽度/字号变化：回填已有行的占位高度，避免旧估算在回看时引发跳动
+		for (const rec of renderedRows) {applyRowEstimate(rec);}
+	}
+	// 显示字符数：hex 模式为各行 hex 串加条目间空格，共 3*bytes-1（bytesToHex 字节间带空格，条目间再补一个）；
+	// ASCII 模式每个字节解码为一个字符（\r\n 折叠略减）
+	function estRowHeight(bytes, isHex) {
+		if (!rowEst) {return 21;}
+		if (bytes <= 0) {return 21;}
+		const displayChars = isHex ? bytes * 3 - 1 : bytes;
+		const lines = Math.max(1, Math.ceil((displayChars * rowEst.charW) / rowEst.avail));
+		return Math.round(lines * rowEst.lineH + 2); // +2 = 行间 flex gap
+	}
+	function applyRowEstimate(rec) {
+		const dir = rec.entries[0]?.log.dir;
+		const isHex = (dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex';
+		const h = estRowHeight(rec.bytes, isHex);
+		if (rec.est === h) {return;}
+		rec.est = h;
+		rec.el.style.containIntrinsicSize = `auto ${h}px`;
+	}
+
 	// 增量追加单条日志（无搜索词时的高频路径），避免全量重建列表导致的卡顿。
 	// 自动滚动不在这里逐条触发（读 scrollHeight 会强制同步布局，满缓冲时极慢），统一由批次末尾滚动一次。
 	// 返回 false 表示记账与 DOM 失配，需要调用方全量重建（renderLog）
@@ -1739,26 +1784,31 @@
 		}
 		// 合并依据“上一次渲染的行所对应的日志”，与列表最后一行保持一致，避免跨方向内容串行
 		const prev = state.lastRenderedLog;
-		if (prev && lastDomRow && shouldMerge(l, prev)) {
+		const b = entryBytes(l);
+		if (prev && lastDomRow && shouldMerge(l, prev) && lastRec.bytes + b <= MAX_MERGED_BYTES) {
 			const payload = lastRec.payload;
 			const before = payload.childNodes.length;
 			const hasSep = (l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex';
 			appendPayload(payload, l, '', 0);
 			lastRec.entries.push({ log: l, count: payload.childNodes.length - before, hasSep });
+			lastRec.bytes += b;
+			applyRowEstimate(lastRec);
 			state.lastRenderedLog = l;
 			return true;
 		}
 		const r = createLogRow(l, '', 0);
 		list.appendChild(r.row);
-		renderedRows.push({ el: r.row, payload: r.payload, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] });
+		const rec = { el: r.row, payload: r.payload, bytes: b, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] };
+		renderedRows.push(rec);
+		applyRowEstimate(rec);
 		state.lastRenderedLog = l;
 		return true;
 	}
 
 	// 已渲染视觉行的记账：与 #logList 中可见行一一对应；
-	// entries 逐条记录日志及其追加到 payload 时产生的子节点数（相邻无换行数据会合并成一行，单行可含数千条）。
+	// entries 逐条记录日志及其追加到 payload 时产生的子节点数，bytes 为行内累计字节数（合并上限与占位高度估算用）。
 	// 满条目裁剪时据此定位头部行，并只移除被丢弃条目的 DOM 节点（滚动窗口）
-	const renderedRows = []; // [{ el, payload, entries: [{ log, count, hasSep }] }]
+	const renderedRows = []; // [{ el, payload, bytes, entries: [{ log, count, hasSep }] }]
 
 	// 头部裁剪：日志头部被丢弃 dropped 条后，同步移除列表头部对应的视觉行；
 	// 跨裁剪边界的视觉行只移除被丢弃条目对应的子节点，不清空整行重绘（合并行可含数千条，重绘会退化回 O(N) 卡顿）。
@@ -1792,7 +1842,12 @@
 		if (boundary) {
 			const { rec, firstKept } = boundary;
 			let removeNodes = 0;
-			for (let i = 0; i < firstKept; i++) {removeNodes += rec.entries[i].count;}
+			let removedBytes = 0;
+			for (let i = 0; i < firstKept; i++) {
+				removeNodes += rec.entries[i].count;
+				removedBytes += entryBytes(rec.entries[i].log);
+			}
+			rec.bytes -= removedBytes;
 			const payload = rec.payload;
 			for (let i = 0; i < removeNodes; i++) {payload.removeChild(payload.firstChild);}
 			const first = rec.entries[firstKept];
@@ -1807,6 +1862,7 @@
 			const timeEl = rec.el.querySelector('.time');
 			if (timeEl) {timeEl.textContent = first.log.time;}
 			rec.entries = rec.entries.slice(firstKept);
+			applyRowEstimate(rec);
 		}
 		if (!state.autoScroll) {
 			// 未开启自动滚动时保持用户当前浏览内容不跳动（.log-list 已禁用 overflow-anchor，补偿量确定）
@@ -1824,6 +1880,7 @@
 	function autoScrollToBottom() {
 		const list = document.getElementById('logList');
 		if (!list || !state.autoScroll) {return;}
+		refreshRowEstMetrics(list);
 		programScroll(() => {list.scrollTop = list.scrollHeight;});
 	}
 
@@ -1835,6 +1892,7 @@
 		}
 		if (pendingLogs.length === 0) {return;}
 		const batch = pendingLogs.splice(0, pendingLogs.length);
+		refreshRowEstMetrics(document.getElementById('logList'));
 		for (const l of batch) {
 			// 失配时全量重建：state.logs 已含整批条目，renderLog 后直接返回不会重复
 			if (!appendLog(l)) {renderLog(); return;}
@@ -1853,6 +1911,7 @@
 		pendingLogRaf = requestAnimationFrame(() => {
 			pendingLogRaf = 0;
 			const batch = pendingLogs.splice(0, pendingLogs.length);
+			refreshRowEstMetrics(document.getElementById('logList'));
 			for (const l of batch) {
 				if (!appendLog(l)) {renderLog(); return;}
 			}
@@ -1878,6 +1937,7 @@
 		const prevScrollTop = list.scrollTop;
 		list.innerHTML = '';
 		renderedRows.length = 0;
+		refreshRowEstMetrics(list);
 		const visible = state.logs.filter((l) => state.logFilter === 'all' || l.dir === state.logFilter);
 		// 仅搜索框打开时应用高亮；关闭搜索后日志恢复原始显示
 		const term = state.searchOpen ? state.searchText.trim() : '';
@@ -1891,19 +1951,24 @@
 		let globalMatch = 0;
 		let lastVisible = null;
 		for (const l of visible) {
-			if (lastVisible && shouldMerge(l, lastVisible)) {
+			const lastRec = renderedRows[renderedRows.length - 1];
+			const b = entryBytes(l);
+			if (lastVisible && lastRec && shouldMerge(l, lastVisible) && lastRec.bytes + b <= MAX_MERGED_BYTES) {
 				// 与上一视觉行合并（同方向且无换行结尾）：内容追加，不再重建行
-				const lastRec = renderedRows[renderedRows.length - 1];
 				const payload = lastRec.payload;
 				const before = payload.childNodes.length;
 				const hasSep = (l.dir === 'tx' ? state.logOptions.txMode : state.logOptions.rxMode) === 'hex';
 				globalMatch = appendPayload(payload, l, term, globalMatch);
 				lastRec.entries.push({ log: l, count: payload.childNodes.length - before, hasSep });
+				lastRec.bytes += b;
+				applyRowEstimate(lastRec);
 			} else {
 				const r = createLogRow(l, term, globalMatch);
 				globalMatch = r.match;
 				list.appendChild(r.row);
-				renderedRows.push({ el: r.row, payload: r.payload, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] });
+				const rec = { el: r.row, payload: r.payload, bytes: b, entries: [{ log: l, count: r.payload.childNodes.length, hasSep: false }] };
+				renderedRows.push(rec);
+				applyRowEstimate(rec);
 			}
 			lastVisible = l;
 		}

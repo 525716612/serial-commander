@@ -332,7 +332,9 @@ input[type="checkbox"] { accent-color: var(--accent); }
 }
 .log-list * { user-select: text; -webkit-user-select: text; }
 .log-list .search-hit { user-select: text; }
-.log-entry { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; line-height: 1.5; flex-shrink: 0; }
+/* 视口外行跳过排版/绘制：日志列表可保留数千行，避免每帧追加/自动滚动时整表排版卡顿；
+   contain-intrinsic-size 给未渲染行估算高度，渲染过的行由 auto 记住真实高度 */
+.log-entry { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; line-height: 1.5; flex-shrink: 0; content-visibility: auto; contain-intrinsic-size: auto 21px; }
 .log-entry .time { color: var(--muted); flex-shrink: 0; }
 .log-entry .dir { flex-shrink: 0; font-weight: 700; width: 22px; }
 .log-entry.tx .dir { color: var(--tx); }
